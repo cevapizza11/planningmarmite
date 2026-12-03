@@ -219,7 +219,7 @@ a{color:var(--gold)}
       <div style="font-size:9px;opacity:.7;letter-spacing:.8px">PLANIFICATION DU PERSONNEL</div>
     </div>
     <div style="display:flex;align-items:center;gap:8px">
-      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.01/11/2026 18:55</div>
+      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.03/12/2026 18:35</div>
       <div id="sync-dot" style="width:8px;height:8px;border-radius:50%;background:var(--gold);transition:background .3s" title="Sync Firebase"></div>
     </div>
   </div>
@@ -232,6 +232,7 @@ a{color:var(--gold)}
     <button class="nav-btn" data-tab="export" onclick="showTab('export')"><span class="ico">📄</span>Export</button>
     <button class="nav-btn" data-tab="rh" onclick="showTab('rh')"><span class="ico">🗂️</span>RH</button>
     <button class="nav-btn" data-tab="absences" onclick="showTab('absences')"><span class="ico">🏖️</span>Absences</button>
+    <button class="nav-btn" data-tab="demandes" onclick="showTab('demandes')" style="position:relative"><span class="ico">📨</span>Demandes<span id="dem-badge" style="display:none;position:absolute;top:2px;right:8px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--red);color:#fff;font-size:10px;font-weight:700;line-height:16px">0</span></button>
     <button class="nav-btn" data-tab="params" onclick="showTab('params')"><span class="ico">⚙️</span>Params</button>
   </nav>
   <div class="main">
@@ -243,6 +244,7 @@ a{color:var(--gold)}
     <div id="tab-export"   style="display:none"></div>
     <div id="tab-rh"      style="display:none"></div>
     <div id="tab-absences" style="display:none"></div>
+    <div id="tab-demandes" style="display:none"></div>
     <div id="tab-params"   style="display:none"></div>
   </div>
 </div>
@@ -684,6 +686,7 @@ function initData(){
       listenEmployees();
       listenPrivate();
       listenAbsences();
+      listenDemandes();
       listenTemplates();
     })
     .catch(e=>{
@@ -693,6 +696,7 @@ function initData(){
       listenEmployees();
       listenPrivate();
       listenAbsences();
+      listenDemandes();
       listenTemplates();
     });
 }
@@ -791,6 +795,7 @@ function refreshTab(){
   else if(curTab==='employes')renderEmployes();
   else if(curTab==='rh')renderRH();
   else if(curTab==='absences')renderAbsences();
+  else if(curTab==='demandes')renderDemandes();
   else if(curTab==='trames')renderTrames();
   else if(curTab==='export')renderExport();
 }
@@ -798,7 +803,7 @@ function refreshTab(){
 // ═══════════════════════════════════
 // NAVIGATION
 // ═══════════════════════════════════
-const TABS=['planning','trames','tableau','position','employes','export','rh','absences','params'];
+const TABS=['planning','trames','tableau','position','employes','export','rh','absences','demandes','params'];
 function showTab(t){
   curTab=t;
   TABS.forEach(k=>{document.getElementById('tab-'+k).style.display=k===t?'':'none';});
@@ -3053,6 +3058,86 @@ function listenAbsences(){
 }
 function absType(k){return ABS_TYPES.find(t=>t.k===k)||ABS_TYPES[0];}
 function absOn(eid,dk){return ABS.find(a=>a.empId===eid&&a.start<=dk&&a.end>=dk);}
+
+// ═══════════════════════════════════
+// DEMANDES DES ÉQUIPIERS (appli « Espace équipier ») + ARRÊTS DE TRAVAIL
+// ═══════════════════════════════════
+let DEM=[], ARR=[], _unsubDem=null, _unsubArr=null, _demVue='attente';
+const DEM_LABELS={conge:['🏖️','Congé'],indispo:['🚫','Indisponibilité'],depannage:['🆘','Dépannage (se propose)'],echange_offre:['🔄','Créneau proposé à l\'échange']};
+const DEM_POSTES={Moule:'🦪',Frite:'🍟',Bar:'🍺',Plonge:'🧼',Sauce:'🥣',Livraison:'🛵',Salle:'🍽️',Dessert:'🍮'};
+const _BOK='background:var(--gold);color:#1a1400;border:none;font-weight:700;padding:7px 12px;font-size:12px;border-radius:9px;cursor:pointer';
+const _BNO='background:transparent;color:var(--text-2);border:1px solid var(--line);font-weight:600;padding:7px 12px;font-size:12px;border-radius:9px;cursor:pointer';
+function listenDemandes(){
+  if(_unsubDem)_unsubDem();
+  _unsubDem=db.collection('demandes').onSnapshot(s=>{DEM=s.docs.map(d=>({id:d.id,...d.data()})).filter(d=>d.empId!=='TEST');majDemBadge();if(curTab==='demandes')renderDemandes();},e=>console.warn('demandes',e));
+  if(_unsubArr)_unsubArr();
+  _unsubArr=db.collection('arrets').onSnapshot(s=>{ARR=s.docs.map(d=>({id:d.id,...d.data()})).filter(d=>d.empId!=='TEST');majDemBadge();if(curTab==='demandes')renderDemandes();},e=>console.warn('arrets',e));
+}
+function demAtt(){return DEM.concat(ARR).filter(d=>(d.statut||'en_attente')==='en_attente').length;}
+function majDemBadge(){const b=document.getElementById('dem-badge');if(!b)return;const n=demAtt();if(n>0){b.textContent=n;b.style.display='';}else b.style.display='none';}
+function demMs(d){return d.createdAt&&d.createdAt.toMillis?d.createdAt.toMillis():0;}
+function esc2(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function demPill(st){const m={en_attente:['⏳ En attente','var(--gold)'],acceptee:['✓ Acceptée','var(--green)'],refusee:['✗ Refusée','var(--red)'],traitee:['✓ Traité','var(--green)']};const x=m[st||'en_attente']||m.en_attente;return `<span style="font-size:11px;font-weight:700;color:${x[1]}">${x[0]}</span>`;}
+function renderDemandes(){
+  const el=document.getElementById('tab-demandes');if(!el)return;
+  const tout=_demVue==='toutes';
+  const dem=DEM.filter(d=>tout||(d.statut||'en_attente')==='en_attente').sort((a,b)=>demMs(b)-demMs(a));
+  const arr=ARR.filter(d=>tout||(d.statut||'en_attente')==='en_attente').sort((a,b)=>demMs(b)-demMs(a));
+  let h=`<div style="padding:12px 4px 40px;max-width:720px;margin:0 auto">
+    <div style="display:flex;gap:8px;margin-bottom:14px">
+      <button onclick="_demVue='attente';renderDemandes()" style="flex:1;padding:9px;border-radius:9px;border:1px solid var(--line);font-weight:700;font-size:13px;cursor:pointer;background:${!tout?'var(--gold)':'var(--surface-2)'};color:${!tout?'#1a1400':'var(--text-2)'}">À traiter (${demAtt()})</button>
+      <button onclick="_demVue='toutes';renderDemandes()" style="flex:1;padding:9px;border-radius:9px;border:1px solid var(--line);font-weight:700;font-size:13px;cursor:pointer;background:${tout?'var(--gold)':'var(--surface-2)'};color:${tout?'#1a1400':'var(--text-2)'}">Tout l'historique</button>
+    </div>
+    <div style="font-size:13px;font-weight:700;color:var(--gold);margin:4px 0 8px">Demandes</div>`;
+  h+= dem.length? dem.map(carteDemande).join('') : `<div style="color:var(--muted);font-size:13px;padding:10px 0">Aucune demande ${tout?'':'à traiter'}.</div>`;
+  h+=`<div style="font-size:13px;font-weight:700;color:var(--gold);margin:22px 0 8px">Arrêts de travail 🩺</div>`;
+  h+= arr.length? arr.map(carteArret).join('') : `<div style="color:var(--muted);font-size:13px;padding:10px 0">Aucun arrêt ${tout?'':'à traiter'}.</div>`;
+  h+=`</div>`;
+  el.innerHTML=h;
+}
+function carteDemande(d){
+  const lb=DEM_LABELS[d.type]||['📨',d.type];
+  const att=(d.statut||'en_attente')==='en_attente';
+  let det='';
+  if(d.type==='conge') det=`du <b>${fD(d.start)}</b> au <b>${fD(d.end)}</b>${d.congeType==='sans_solde'?' · sans solde':''}${d.note?' · « '+esc2(d.note)+' »':''}`;
+  else if(d.type==='indispo') det=`du <b>${fD(d.start)}</b> au <b>${fD(d.end)}</b> · ${d.part==='matin'?'le midi':d.part==='soir'?'le soir':'journée'}${d.note?' · « '+esc2(d.note)+' »':''}`;
+  else if(d.type==='depannage'||d.type==='echange_offre') det=`<b>${fD(d.dk)}</b> · ${fT(d.s)}–${fT(d.e)} ${DEM_POSTES[d.poste]||''} ${esc2(d.poste||'')}`;
+  let btns='';
+  if(att && d.type==='conge') btns=`<button style="${_BOK}" onclick="accepterConge('${d.id}')">Accepter + créer l'absence</button><button style="${_BNO}" onclick="statutDem('demandes','${d.id}','refusee')">Refuser</button>`;
+  else if(att) btns=`<button style="${_BOK}" onclick="statutDem('demandes','${d.id}','acceptee')">Accepter</button><button style="${_BNO}" onclick="statutDem('demandes','${d.id}','refusee')">Refuser</button>`;
+  return `<div style="background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:9px">
+    <div style="display:flex;align-items:center;gap:8px"><span style="font-size:18px">${lb[0]}</span><b style="font-size:14px">${esc2(d.empNom||'Équipier')}</b><span style="color:var(--muted);font-size:12px">· ${lb[1]}</span><span style="margin-left:auto">${demPill(d.statut)}</span></div>
+    <div style="font-size:13px;color:var(--text-2);margin:7px 0 ${att?'10px':'0'}">${det}</div>
+    ${att?`<div style="display:flex;gap:8px;flex-wrap:wrap">${btns}</div>`:''}</div>`;
+}
+function carteArret(d){
+  const att=(d.statut||'en_attente')==='en_attente';
+  return `<div style="background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:9px">
+    <div style="display:flex;align-items:center;gap:8px"><span style="font-size:18px">🩺</span><b style="font-size:14px">${esc2(d.empNom||'Équipier')}</b><span style="margin-left:auto">${demPill(d.statut)}</span></div>
+    <div style="font-size:13px;color:var(--text-2);margin:7px 0 10px">Arrêt du <b>${fD(d.start)}</b> au <b>${fD(d.end)}</b></div>
+    ${d.image?`<img src="${d.image}" onclick="voirArret('${d.id}')" style="max-width:150px;max-height:110px;border-radius:8px;border:1px solid var(--line);cursor:pointer" title="Agrandir">`:'<div style="color:var(--muted);font-size:12px">(pas de photo jointe)</div>'}
+    ${att?`<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button style="${_BOK}" onclick="arretCreerAbsence('${d.id}')">Créer l'absence maladie</button><button style="${_BNO}" onclick="statutDem('arrets','${d.id}','traitee')">Marquer traité</button></div>`:''}</div>`;
+}
+function statutDem(coll,id,st){db.collection(coll).doc(id).update({statut:st,traiteLe:firebase.firestore.Timestamp.now()}).catch(e=>alert('Erreur: '+e.message));}
+function accepterConge(id){
+  const d=DEM.find(x=>x.id===id);if(!d)return;
+  const type=d.congeType==='sans_solde'?'CSS':'CP';
+  db.collection('absences').add({empId:d.empId,type:type,start:d.start,end:d.end,notes:'Validé depuis demande équipier'+(d.note?' — '+d.note:''),createdAt:firebase.firestore.Timestamp.now()})
+    .then(()=>statutDem('demandes',id,'acceptee'))
+    .catch(e=>alert('Erreur création absence: '+e.message));
+}
+function arretCreerAbsence(id){
+  const d=ARR.find(x=>x.id===id);if(!d)return;
+  db.collection('absences').add({empId:d.empId,type:'MAL',start:d.start,end:d.end,notes:'Arrêt reçu via l\'appli équipier',createdAt:firebase.firestore.Timestamp.now()})
+    .then(()=>statutDem('arrets',id,'traitee'))
+    .catch(e=>alert('Erreur: '+e.message));
+}
+function voirArret(id){
+  const d=ARR.find(x=>x.id===id);if(!d||!d.image)return;
+  const o=document.createElement('div');o.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.92);z-index:99999;display:flex;align-items:center;justify-content:center;padding:18px';
+  o.onclick=()=>o.remove();o.innerHTML=`<img src="${d.image}" style="max-width:100%;max-height:100%;border-radius:10px">`;
+  document.body.appendChild(o);
+}
 function todayIso(){return iso(new Date());}
 function fD(dk){return new Date(dk+'T12:00').toLocaleDateString('fr-FR',{day:'numeric',month:'short'});}
 function joursCal(a,b){return Math.round((new Date(b+'T12:00')-new Date(a+'T12:00'))/86400000)+1;}

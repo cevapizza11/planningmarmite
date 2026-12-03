@@ -1,5 +1,5 @@
 // La Marmite Bleue – Planning · Service Worker
-const CACHE = 'marmite-v44';
+const CACHE = 'marmite-v45';
 const CORE = ['./', './index.html', './manifest.json'];
 
 self.addEventListener('install', e => {

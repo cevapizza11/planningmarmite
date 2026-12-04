@@ -219,7 +219,7 @@ a{color:var(--gold)}
       <div style="font-size:9px;opacity:.7;letter-spacing:.8px">PLANIFICATION DU PERSONNEL</div>
     </div>
     <div style="display:flex;align-items:center;gap:8px">
-      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.04/12/2026 11:00</div>
+      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.04/12/2026 11:10</div>
       <div id="sync-dot" style="width:8px;height:8px;border-radius:50%;background:var(--gold);transition:background .3s" title="Sync Firebase"></div>
     </div>
   </div>
@@ -3207,11 +3207,19 @@ function renderHeures(){
   });
   const hh = m => (Math.round(m/60*100)/100)+' h';
   const rows=Object.values(bal).sort((a,b)=>((b.plus-b.donnees)-(a.plus-a.donnees))||a.nom.localeCompare(b.nom));
-  let h=`<div style="padding:12px 4px 40px;max-width:760px;margin:0 auto">
-    <div style="font-size:13px;color:var(--text-2);margin-bottom:12px">Récapitulatif des échanges et dépannages <b>acceptés</b>. « En + » = heures reprises, « Données » = heures cédées. À consulter avant d'accepter une nouvelle demande.</div>
+  const realId = id => (S.emps||[]).some(e=>e.id===id);
+  let h=`<div style="padding:12px 4px 40px;max-width:820px;margin:0 auto">
+    <div style="font-size:13px;color:var(--text-2);margin-bottom:10px">Récapitulatif des échanges et dépannages <b>acceptés</b>. « En + » = heures reprises, « Données » = heures cédées. « Total sem. » = heures planifiées sur la semaine affichée.</div>
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px">
+      <button class="btn-sec" onclick="changeWeek(-1)" style="font-size:16px;padding:5px 11px">‹</button>
+      <div style="font-weight:700;font-size:13px">Semaine du ${fWk(MON)}</div>
+      <button class="btn-sec" onclick="changeWeek(1)" style="font-size:16px;padding:5px 11px">›</button>
+      <button class="btn-sec" onclick="goToday()" style="font-size:12px;padding:5px 10px">Auj.</button>
+    </div>
     <table style="width:100%;border-collapse:collapse;font-size:13px">
       <thead><tr style="color:var(--text-2);text-align:left">
         <th style="padding:8px 6px;border-bottom:1px solid var(--line)">Équipier</th>
+        <th style="padding:8px 6px;border-bottom:1px solid var(--line);text-align:right">Total sem.</th>
         <th style="padding:8px 6px;border-bottom:1px solid var(--line);text-align:right">En +</th>
         <th style="padding:8px 6px;border-bottom:1px solid var(--line);text-align:right">Données</th>
         <th style="padding:8px 6px;border-bottom:1px solid var(--line);text-align:right">Solde</th>
@@ -3220,8 +3228,10 @@ function renderHeures(){
     const solde=r.plus-r.donnees;
     const col = solde>0?'var(--green)':solde<0?'var(--red)':'var(--text-2)';
     const sTxt = (solde>0?'+':'') + hh(solde);
+    let wk='—'; if(realId(r.id)){ const w=wkH(r.id); wk=(Math.round(w*100)/100)+' h'; }
     h+=`<tr>
       <td style="padding:9px 6px;border-bottom:1px solid var(--line)">${esc2(r.nom)}</td>
+      <td style="padding:9px 6px;border-bottom:1px solid var(--line);text-align:right;font-weight:600">${wk}</td>
       <td style="padding:9px 6px;border-bottom:1px solid var(--line);text-align:right;color:var(--green)">${r.plus?('+'+hh(r.plus)):'—'}</td>
       <td style="padding:9px 6px;border-bottom:1px solid var(--line);text-align:right;color:var(--red)">${r.donnees?('−'+hh(r.donnees)):'—'}</td>
       <td style="padding:9px 6px;border-bottom:1px solid var(--line);text-align:right;font-weight:700;color:${col}">${(r.plus||r.donnees)?sTxt:'0 h'}</td>

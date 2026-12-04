@@ -219,7 +219,7 @@ a{color:var(--gold)}
       <div style="font-size:9px;opacity:.7;letter-spacing:.8px">PLANIFICATION DU PERSONNEL</div>
     </div>
     <div style="display:flex;align-items:center;gap:8px">
-      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.04/12/2026 10:25</div>
+      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.04/12/2026 10:45</div>
       <div id="sync-dot" style="width:8px;height:8px;border-radius:50%;background:var(--gold);transition:background .3s" title="Sync Firebase"></div>
     </div>
   </div>
@@ -233,6 +233,7 @@ a{color:var(--gold)}
     <button class="nav-btn" data-tab="rh" onclick="showTab('rh')"><span class="ico">🗂️</span>RH</button>
     <button class="nav-btn" data-tab="absences" onclick="showTab('absences')"><span class="ico">🏖️</span>Absences</button>
     <button class="nav-btn" data-tab="demandes" onclick="showTab('demandes')" style="position:relative"><span class="ico">📨</span>Demandes<span id="dem-badge" style="display:none;position:absolute;top:2px;right:8px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--red);color:#fff;font-size:10px;font-weight:700;line-height:16px">0</span></button>
+    <button class="nav-btn" data-tab="heures" onclick="showTab('heures')"><span class="ico">⚖️</span>Heures</button>
     <button class="nav-btn" data-tab="params" onclick="showTab('params')"><span class="ico">⚙️</span>Params</button>
   </nav>
   <div class="main">
@@ -245,6 +246,7 @@ a{color:var(--gold)}
     <div id="tab-rh"      style="display:none"></div>
     <div id="tab-absences" style="display:none"></div>
     <div id="tab-demandes" style="display:none"></div>
+    <div id="tab-heures"   style="display:none"></div>
     <div id="tab-params"   style="display:none"></div>
   </div>
 </div>
@@ -797,6 +799,7 @@ function refreshTab(){
   else if(curTab==='rh')renderRH();
   else if(curTab==='absences')renderAbsences();
   else if(curTab==='demandes')renderDemandes();
+  else if(curTab==='heures')renderHeures();
   else if(curTab==='trames')renderTrames();
   else if(curTab==='export')renderExport();
 }
@@ -804,7 +807,7 @@ function refreshTab(){
 // ═══════════════════════════════════
 // NAVIGATION
 // ═══════════════════════════════════
-const TABS=['planning','trames','tableau','position','employes','export','rh','absences','demandes','params'];
+const TABS=['planning','trames','tableau','position','employes','export','rh','absences','demandes','heures','params'];
 function showTab(t){
   curTab=t;
   TABS.forEach(k=>{document.getElementById('tab-'+k).style.display=k===t?'':'none';});
@@ -3139,6 +3142,66 @@ function voirArret(id){
   const o=document.createElement('div');o.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.92);z-index:99999;display:flex;align-items:center;justify-content:center;padding:18px';
   o.onclick=()=>o.remove();o.innerHTML=`<img src="${d.image}" style="max-width:100%;max-height:100%;border-radius:10px">`;
   document.body.appendChild(o);
+}
+
+// ═══════════════════════════════════
+// HEURES ÉCHANGÉES — qui fait des heures en plus, qui en donne
+// ═══════════════════════════════════
+function nomEmp(id, fallback){ const e=(S.emps||[]).find(x=>x.id===id); if(e) return ((e.prenom||'')+(e.nom?' '+e.nom:'')).trim()||fallback||id; return fallback||id; }
+function renderHeures(){
+  const el=document.getElementById('tab-heures'); if(!el) return;
+  const bal={};
+  function ensure(id,nom){ if(!bal[id]) bal[id]={nom:nom||id, plus:0, donnees:0}; else if(nom && bal[id].nom===bal[id].id) bal[id].nom=nom; bal[id].id=id; return bal[id]; }
+  (S.emps||[]).forEach(e=>ensure(e.id, ((e.prenom||'')+(e.nom?' '+e.nom:'')).trim()));
+  const mouv=[];
+  DEM.filter(d=>d.statut==='acceptee').forEach(d=>{
+    const dur=(+d.e||0)-(+d.s||0); if(dur<=0) return;
+    if(d.type==='depannage'){
+      ensure(d.empId, d.empNom).plus += dur;
+      mouv.push({dk:d.dk, s:d.s, e:d.e, poste:d.poste, qui:nomEmp(d.empId,d.empNom), type:'Dépannage', de:null});
+    } else if(d.type==='echange_reprise'){
+      ensure(d.empId, d.empNom).plus += dur;
+      const offre=DEM.find(x=>x.id===d.offreId);
+      let deNom;
+      if(offre){ ensure(offre.empId, offre.empNom).donnees += dur; deNom=nomEmp(offre.empId, offre.empNom); }
+      else { const k='nom:'+(d.offreNom||'?'); ensure(k, d.offreNom||'?').donnees += dur; deNom=d.offreNom||'?'; }
+      mouv.push({dk:d.dk, s:d.s, e:d.e, poste:d.poste, qui:nomEmp(d.empId,d.empNom), type:'Échange', de:deNom});
+    }
+  });
+  const hh = m => (Math.round(m/60*100)/100)+' h';
+  const rows=Object.values(bal).sort((a,b)=>((b.plus-b.donnees)-(a.plus-a.donnees))||a.nom.localeCompare(b.nom));
+  let h=`<div style="padding:12px 4px 40px;max-width:760px;margin:0 auto">
+    <div style="font-size:13px;color:var(--text-2);margin-bottom:12px">Récapitulatif des échanges et dépannages <b>acceptés</b>. « En + » = heures reprises, « Données » = heures cédées. À consulter avant d'accepter une nouvelle demande.</div>
+    <table style="width:100%;border-collapse:collapse;font-size:13px">
+      <thead><tr style="color:var(--text-2);text-align:left">
+        <th style="padding:8px 6px;border-bottom:1px solid var(--line)">Équipier</th>
+        <th style="padding:8px 6px;border-bottom:1px solid var(--line);text-align:right">En +</th>
+        <th style="padding:8px 6px;border-bottom:1px solid var(--line);text-align:right">Données</th>
+        <th style="padding:8px 6px;border-bottom:1px solid var(--line);text-align:right">Solde</th>
+      </tr></thead><tbody>`;
+  rows.forEach(r=>{
+    const solde=r.plus-r.donnees;
+    const col = solde>0?'var(--green)':solde<0?'var(--red)':'var(--text-2)';
+    const sTxt = (solde>0?'+':'') + hh(solde);
+    h+=`<tr>
+      <td style="padding:9px 6px;border-bottom:1px solid var(--line)">${esc2(r.nom)}</td>
+      <td style="padding:9px 6px;border-bottom:1px solid var(--line);text-align:right;color:var(--green)">${r.plus?('+'+hh(r.plus)):'—'}</td>
+      <td style="padding:9px 6px;border-bottom:1px solid var(--line);text-align:right;color:var(--red)">${r.donnees?('−'+hh(r.donnees)):'—'}</td>
+      <td style="padding:9px 6px;border-bottom:1px solid var(--line);text-align:right;font-weight:700;color:${col}">${(r.plus||r.donnees)?sTxt:'0 h'}</td>
+    </tr>`;
+  });
+  h+=`</tbody></table>`;
+  // Détail chronologique
+  h+=`<div style="font-size:13px;font-weight:700;color:var(--gold);margin:22px 0 8px">Détail des mouvements acceptés</div>`;
+  if(!mouv.length) h+=`<div style="color:var(--muted);font-size:13px">Aucun échange ni dépannage accepté pour l'instant.</div>`;
+  else mouv.sort((a,b)=> a.dk<b.dk?1:a.dk>b.dk?-1:0).forEach(m=>{
+    h+=`<div style="background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:7px;font-size:13px">
+      <b>${esc2(m.qui)}</b> <span style="color:var(--green)">+${hh((m.e-m.s))}</span> ${m.de?`<span style="color:var(--text-2)">(reprend à ${esc2(m.de)})</span>`:`<span style="color:var(--text-2)">(dépannage)</span>`}
+      <div style="color:var(--text-2);font-size:12px;margin-top:2px">${esc2(fD(m.dk))} · ${fT(m.s)}–${fT(m.e)} ${DEM_POSTES[m.poste]||''} ${esc2(m.poste||'')}</div>
+    </div>`;
+  });
+  h+=`</div>`;
+  el.innerHTML=h;
 }
 function todayIso(){return iso(new Date());}
 function fD(dk){return new Date(dk+'T12:00').toLocaleDateString('fr-FR',{day:'numeric',month:'short'});}

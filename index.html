@@ -219,7 +219,7 @@ a{color:var(--gold)}
       <div style="font-size:9px;opacity:.7;letter-spacing:.8px">PLANIFICATION DU PERSONNEL</div>
     </div>
     <div style="display:flex;align-items:center;gap:8px">
-      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.03/12/2026 23:40</div>
+      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.04/12/2026 10:25</div>
       <div id="sync-dot" style="width:8px;height:8px;border-radius:50%;background:var(--gold);transition:background .3s" title="Sync Firebase"></div>
     </div>
   </div>
@@ -705,7 +705,8 @@ function startApp(){
   const ds=days().map(iso);
   if(!ds.includes(SEL))SEL=ds[0];
   initDrag();
-  showTab('planning');
+  // Lien direct vers l'onglet Demandes (depuis l'appli équipier, mode Chef)
+  showTab(/^#demandes/.test(location.hash||'') ? 'demandes' : 'planning');
 }
 function startSync(){
   if(_unsub)_unsub();

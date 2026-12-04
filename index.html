@@ -219,7 +219,7 @@ a{color:var(--gold)}
       <div style="font-size:9px;opacity:.7;letter-spacing:.8px">PLANIFICATION DU PERSONNEL</div>
     </div>
     <div style="display:flex;align-items:center;gap:8px">
-      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.04/12/2026 11:10</div>
+      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.04/12/2026 13:55</div>
       <div id="sync-dot" style="width:8px;height:8px;border-radius:50%;background:var(--gold);transition:background .3s" title="Sync Firebase"></div>
     </div>
   </div>
@@ -3081,18 +3081,18 @@ function demAtt(){return DEM.concat(ARR).filter(d=>(d.statut||'en_attente')==='e
 function majDemBadge(){const b=document.getElementById('dem-badge');if(!b)return;const n=demAtt();if(n>0){b.textContent=n;b.style.display='';}else b.style.display='none';}
 function demMs(d){return d.createdAt&&d.createdAt.toMillis?d.createdAt.toMillis():0;}
 function esc2(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
-function demPill(st){const m={en_attente:['⏳ En attente','var(--gold)'],acceptee:['✓ Acceptée','var(--green)'],refusee:['✗ Refusée','var(--red)'],traitee:['✓ Traité','var(--green)']};const x=m[st||'en_attente']||m.en_attente;return `<span style="font-size:11px;font-weight:700;color:${x[1]}">${x[0]}</span>`;}
+function demPill(st){const m={en_attente:['⏳ En attente','var(--gold)'],ouverte:['🟨 Proposé à l\'équipe','var(--gold)'],acceptee:['✓ Acceptée','var(--green)'],refusee:['✗ Refusée','var(--red)'],traitee:['✓ Traité','var(--green)']};const x=m[st||'en_attente']||m.en_attente;return `<span style="font-size:11px;font-weight:700;color:${x[1]}">${x[0]}</span>`;}
 function renderDemandes(){
   const el=document.getElementById('tab-demandes');if(!el)return;
   const tout=_demVue==='toutes';
-  const dem=DEM.filter(d=>tout||(d.statut||'en_attente')==='en_attente').sort((a,b)=>demMs(b)-demMs(a));
+  const dem=DEM.filter(d=>tout||['en_attente','ouverte'].includes(d.statut||'en_attente')).sort((a,b)=>demMs(b)-demMs(a));
   const arr=ARR.filter(d=>tout||(d.statut||'en_attente')==='en_attente').sort((a,b)=>demMs(b)-demMs(a));
   let h=`<div style="padding:12px 4px 40px;max-width:720px;margin:0 auto">
     <div style="display:flex;gap:8px;margin-bottom:14px">
       <button onclick="_demVue='attente';renderDemandes()" style="flex:1;padding:9px;border-radius:9px;border:1px solid var(--line);font-weight:700;font-size:13px;cursor:pointer;background:${!tout?'var(--gold)':'var(--surface-2)'};color:${!tout?'#1a1400':'var(--text-2)'}">À traiter (${demAtt()})</button>
       <button onclick="_demVue='toutes';renderDemandes()" style="flex:1;padding:9px;border-radius:9px;border:1px solid var(--line);font-weight:700;font-size:13px;cursor:pointer;background:${tout?'var(--gold)':'var(--surface-2)'};color:${tout?'#1a1400':'var(--text-2)'}">Tout l'historique</button>
     </div>
-    <div style="font-size:11.5px;color:var(--muted);margin:2px 0 10px;line-height:1.5">ℹ️ Accepter un <b>échange</b> ou un <b>dépannage</b> attribue le créneau au repreneur (et le retire du donneur / de l'absent). Avant d'accepter, les <b>anomalies</b> sont contrôlées (repos ${LG('lgRepos')}h, durée max ${LG('lgMaxJour')}h/jour, amplitude ${LG('lgAmp')}h, max ${LG('lgMaxSem')}h/semaine, dispos, chevauchement) — tu peux accepter malgré tout.</div>
+    <div style="font-size:11.5px;color:var(--muted);margin:2px 0 10px;line-height:1.5">ℹ️ <b>Créneau proposé à l'échange</b> : « Libérer » le retire de l'équipier et le met en 🟨 À pourvoir (il reste proposé à l'équipe, jamais perdu) ; « Refuser » = l'équipier garde son créneau.<br>Un <b>repreneur</b> ou un <b>dépannage</b> : les <b>anomalies</b> (repos ${LG('lgRepos')}h, durée max ${LG('lgMaxJour')}h/jour, amplitude ${LG('lgAmp')}h, max ${LG('lgMaxSem')}h/semaine, dispos, chevauchement) s'affichent <b>sur la carte</b> avant que tu décides. « Accepter » attribue le créneau ; « Refuser » le laisse 🟨 À pourvoir et proposé à l'équipe pour un autre.</div>
     <div style="font-size:13px;font-weight:700;color:var(--gold);margin:4px 0 8px">Demandes</div>`;
   h+= dem.length? dem.map(carteDemande).join('') : `<div style="color:var(--muted);font-size:13px;padding:10px 0">Aucune demande ${tout?'':'à traiter'}.</div>`;
   h+=`<div style="font-size:13px;font-weight:700;color:var(--gold);margin:22px 0 8px">Arrêts de travail 🩺</div>`;
@@ -3108,14 +3108,28 @@ function carteDemande(d){
   else if(d.type==='indispo') det=`du <b>${fD(d.start)}</b> au <b>${fD(d.end)}</b> · ${d.part==='matin'?'le midi':d.part==='soir'?'le soir':'journée'}${d.note?' · « '+esc2(d.note)+' »':''}`;
   else if(d.type==='depannage'||d.type==='echange_offre') det=`<b>${fD(d.dk)}</b> · ${fT(d.s)}–${fT(d.e)} ${DEM_POSTES[d.poste]||''} ${esc2(d.poste||'')}`;
   else if(d.type==='echange_reprise') det=`reprend le créneau de <b>${esc2(d.offreNom||'?')}</b> · ${fD(d.dk)} · ${fT(d.s)}–${fT(d.e)} ${DEM_POSTES[d.poste]||''} ${esc2(d.poste||'')}`;
+  const ouverte=(d.statut||'')==='ouverte';
+  // Anomalies affichées sur la carte, avant décision, pour un repreneur / dépannage
+  let anomHtml='';
+  if(att && (d.type==='echange_reprise'||d.type==='depannage')){
+    const am=anomaliesMvt(d.empId,d.dk,{s:+d.s,e:+d.e,poste:d.poste||''});
+    if(!am.emp) anomHtml=`<div style="background:#2a1212;border:1px solid #b91c1c;border-radius:8px;padding:7px 9px;margin:2px 0 10px;font-size:11.5px;color:#fca5a5">⚠️ ${esc2(am.list.join(' · '))}</div>`;
+    else if(am.list.length) anomHtml=`<div style="background:#2a1a12;border:1px solid #b45309;border-radius:8px;padding:7px 9px;margin:2px 0 10px;font-size:11.5px;color:#fcd9a8;line-height:1.5"><b>⚠️ Anomalies si tu acceptes :</b><br>• ${am.list.map(esc2).join('<br>• ')}</div>`;
+    else anomHtml=`<div style="font-size:11.5px;color:var(--green);font-weight:700;margin:2px 0 10px">✅ Aucune anomalie détectée</div>`;
+  }
   let btns='';
   if(att && d.type==='conge') btns=`<button style="${_BOK}" onclick="accepterConge('${d.id}')">Accepter + créer l'absence</button><button style="${_BNO}" onclick="statutDem('demandes','${d.id}','refusee')">Refuser</button>`;
-  else if(att && (d.type==='echange_reprise'||d.type==='depannage')) btns=`<button style="${_BOK}" onclick="accepterMouvement('${d.id}')">Accepter + placer</button><button style="${_BNO}" onclick="statutDem('demandes','${d.id}','refusee')">Refuser</button>`;
+  else if(att && (d.type==='echange_reprise'||d.type==='depannage')) btns=`<button style="${_BOK}" onclick="accepterMouvement('${d.id}')">Accepter + placer</button><button style="${_BNO}" onclick="refuserReprise('${d.id}')">Refuser</button>`;
+  else if(att && d.type==='echange_offre') btns=`<button style="${_BOK}" onclick="accepterOffre('${d.id}')">Libérer le créneau (🟨 à pourvoir)</button><button style="${_BNO}" onclick="statutDem('demandes','${d.id}','refusee')">Refuser (il le garde)</button>`;
+  else if(ouverte && d.type==='echange_offre') btns=`<button style="${_BNO}" onclick="remettreOffre('${d.id}')">↩️ Remettre sur ${esc2(d.empNom||'l\'équipier')}</button>`;
   else if(att) btns=`<button style="${_BOK}" onclick="statutDem('demandes','${d.id}','acceptee')">Accepter</button><button style="${_BNO}" onclick="statutDem('demandes','${d.id}','refusee')">Refuser</button>`;
+  const showAct=att||ouverte;
+  const note=ouverte?`<div style="font-size:11.5px;color:var(--gold);margin:2px 0 8px">🟨 Libéré — en À pourvoir et proposé à l'équipe. En attente d'un repreneur (ou place-le toi-même dans le planning).</div>`:'';
   return `<div style="background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:9px">
     <div style="display:flex;align-items:center;gap:8px"><span style="font-size:18px">${lb[0]}</span><b style="font-size:14px">${esc2(d.empNom||'Équipier')}</b><span style="color:var(--muted);font-size:12px">· ${lb[1]}</span><span style="margin-left:auto">${demPill(d.statut)}</span></div>
-    <div style="font-size:13px;color:var(--text-2);margin:7px 0 ${att?'10px':'0'}">${det}</div>
-    ${att?`<div style="display:flex;gap:8px;flex-wrap:wrap">${btns}</div>`:''}</div>`;
+    <div style="font-size:13px;color:var(--text-2);margin:7px 0 ${showAct?'10px':'0'}">${det}</div>
+    ${note}${anomHtml}
+    ${showAct?`<div style="display:flex;gap:8px;flex-wrap:wrap">${btns}</div>`:''}</div>`;
 }
 function carteArret(d){
   const att=(d.statut||'en_attente')==='en_attente';
@@ -3153,13 +3167,68 @@ function accepterMouvement(id){
   if(d.type==='echange_reprise'){
     const offre=DEM.find(x=>x.id===d.offreId); const A=offre?offre.empId:null;
     if(A){ setShifts(dk, A, shifts(dk,A).filter(x=>!(x.s===sh.s && x.e===sh.e))); }
+    if(offre){ statutDem('demandes', offre.id, 'acceptee'); } // l'offre est close
   } else if(d.type==='depannage'){
     const absentId=(d.key||'').split('|')[0];
     if(absentId && absentId!==B){ setShifts(dk, absentId, shifts(dk,absentId).filter(x=>!(x.s===sh.s && x.e===sh.e))); }
   }
+  // retirer l'éventuel créneau « à pourvoir » correspondant (cas d'une offre déjà libérée)
+  setOpen(dk, openSlots(dk).filter(o=>!(o.s===sh.s && o.e===sh.e && (o.poste||'')===(sh.poste||''))));
   statutDem('demandes', id, 'acceptee');
   if(curTab==='planning') renderPlanning();
   alert(`✅ Créneau attribué à ${nomB}.`);
+}
+// Anomalies d'un déplacement de créneau vers un équipier (affichées sur la carte + à l'acceptation)
+function anomaliesMvt(empId,dk,sh){
+  const emp=(S.emps||[]).find(e=>e.id===empId);
+  if(!emp) return {emp:null,list:['Équipier introuvable (fiche supprimée ?)']};
+  const out=[];
+  try{ if(typeof inContract==='function' && !inContract(emp,dk)) out.push("hors de sa période de contrat"); }catch(e){}
+  try{ if(typeof isAvail==='function' && !isAvail(emp,dk,sh.s,sh.e)) out.push("hors de ses disponibilités déclarées"); }catch(e){}
+  if(shifts(dk,empId).some(x=>x.s<sh.e && x.e>sh.s)) out.push("chevauche un créneau qu'il a déjà ce jour-là");
+  try{ const r=legalCheck(empId,dk,[...shifts(dk,empId),sh]); (r.errs||[]).forEach(x=>out.push(x)); (r.warns||[]).forEach(x=>out.push(x)); }catch(e){}
+  return {emp,list:out};
+}
+// Libérer une offre : le créneau quitte l'équipier et passe en « à pourvoir », tout en restant proposé à l'équipe
+function accepterOffre(id){
+  const d=DEM.find(x=>x.id===id); if(!d) return;
+  const A=d.empId, dk=d.dk, sh={s:+d.s,e:+d.e,poste:d.poste||''};
+  if(!(sh.e>sh.s)){ alert("Créneau invalide."); return; }
+  if(!confirm(`Libérer ce créneau de ${esc2(d.empNom||"l'équipier")} ?\n${fD(dk)} · ${fT(sh.s)}–${fT(sh.e)} ${d.poste||''}\n\nIl passe en 🟨 À pourvoir et reste proposé à l'équipe : un équipier pourra le reprendre, ou tu le places toi-même.`)) return;
+  setShifts(dk, A, shifts(dk,A).filter(x=>!(x.s===sh.s && x.e===sh.e)));                 // retirer du donneur
+  if(!openSlots(dk).some(o=>o.s===sh.s && o.e===sh.e && (o.poste||'')===(sh.poste||''))) // ajouter en à-pourvoir
+    setOpen(dk, [...openSlots(dk), {id:uid(),poste:sh.poste,s:sh.s,e:sh.e,offreId:id}]);
+  statutDem('demandes', id, 'ouverte');                                                 // reste proposé
+  if(curTab==='planning') renderPlanning();
+  alert("✅ Créneau libéré — 🟨 À pourvoir et toujours proposé à l'équipe.");
+}
+// Annuler une libération : le créneau revient sur l'équipier
+function remettreOffre(id){
+  const d=DEM.find(x=>x.id===id); if(!d) return;
+  const A=d.empId, dk=d.dk, sh={s:+d.s,e:+d.e,poste:d.poste||''};
+  if(!confirm(`Remettre ce créneau sur ${esc2(d.empNom||"l'équipier")} ?`)) return;
+  setOpen(dk, openSlots(dk).filter(o=>!(o.offreId===id || (o.s===sh.s && o.e===sh.e && (o.poste||'')===(sh.poste||''))))); // retirer de l'à-pourvoir
+  if(!shifts(dk,A).some(x=>x.s===sh.s && x.e===sh.e)) setShifts(dk, A, [...shifts(dk,A), sh]);                                // remettre sur le donneur
+  statutDem('demandes', id, 'en_attente');
+  if(curTab==='planning') renderPlanning();
+  alert("↩️ Créneau remis sur l'équipier.");
+}
+// Refuser un repreneur : il n'a pas le créneau, mais le créneau reste 🟨 À pourvoir et proposé à l'équipe
+function refuserReprise(id){
+  const d=DEM.find(x=>x.id===id); if(!d) return;
+  const dk=d.dk, sh={s:+d.s,e:+d.e,poste:d.poste||''};
+  statutDem('demandes', id, 'refusee');
+  const offre=d.offreId?DEM.find(x=>x.id===d.offreId):null;
+  if(offre){
+    const A=offre.empId;
+    if(shifts(dk,A).some(x=>x.s===sh.s && x.e===sh.e)) setShifts(dk, A, shifts(dk,A).filter(x=>!(x.s===sh.s && x.e===sh.e)));
+    if(!openSlots(dk).some(o=>o.s===sh.s && o.e===sh.e && (o.poste||'')===(sh.poste||''))) setOpen(dk, [...openSlots(dk), {id:uid(),poste:sh.poste,s:sh.s,e:sh.e,offreId:offre.id}]);
+    if((offre.statut||'en_attente')!=='ouverte') statutDem('demandes', offre.id, 'ouverte');
+    if(curTab==='planning') renderPlanning();
+    alert("Repreneur refusé. Le créneau reste 🟨 À pourvoir et proposé à l'équipe.");
+  } else {
+    alert("Demande refusée.");
+  }
 }
 function accepterConge(id){
   const d=DEM.find(x=>x.id===id);if(!d)return;

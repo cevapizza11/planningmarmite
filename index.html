@@ -219,7 +219,7 @@ a{color:var(--gold)}
       <div style="font-size:9px;opacity:.7;letter-spacing:.8px">PLANIFICATION DU PERSONNEL</div>
     </div>
     <div style="display:flex;align-items:center;gap:8px">
-      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.04/12/2026 10:45</div>
+      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.04/12/2026 11:00</div>
       <div id="sync-dot" style="width:8px;height:8px;border-radius:50%;background:var(--gold);transition:background .3s" title="Sync Firebase"></div>
     </div>
   </div>
@@ -3092,6 +3092,7 @@ function renderDemandes(){
       <button onclick="_demVue='attente';renderDemandes()" style="flex:1;padding:9px;border-radius:9px;border:1px solid var(--line);font-weight:700;font-size:13px;cursor:pointer;background:${!tout?'var(--gold)':'var(--surface-2)'};color:${!tout?'#1a1400':'var(--text-2)'}">À traiter (${demAtt()})</button>
       <button onclick="_demVue='toutes';renderDemandes()" style="flex:1;padding:9px;border-radius:9px;border:1px solid var(--line);font-weight:700;font-size:13px;cursor:pointer;background:${tout?'var(--gold)':'var(--surface-2)'};color:${tout?'#1a1400':'var(--text-2)'}">Tout l'historique</button>
     </div>
+    <div style="font-size:11.5px;color:var(--muted);margin:2px 0 10px;line-height:1.5">ℹ️ Accepter un <b>échange</b> ou un <b>dépannage</b> attribue le créneau au repreneur (et le retire du donneur / de l'absent). Avant d'accepter, les <b>anomalies</b> sont contrôlées (repos ${LG('lgRepos')}h, durée max ${LG('lgMaxJour')}h/jour, amplitude ${LG('lgAmp')}h, max ${LG('lgMaxSem')}h/semaine, dispos, chevauchement) — tu peux accepter malgré tout.</div>
     <div style="font-size:13px;font-weight:700;color:var(--gold);margin:4px 0 8px">Demandes</div>`;
   h+= dem.length? dem.map(carteDemande).join('') : `<div style="color:var(--muted);font-size:13px;padding:10px 0">Aucune demande ${tout?'':'à traiter'}.</div>`;
   h+=`<div style="font-size:13px;font-weight:700;color:var(--gold);margin:22px 0 8px">Arrêts de travail 🩺</div>`;
@@ -3109,6 +3110,7 @@ function carteDemande(d){
   else if(d.type==='echange_reprise') det=`reprend le créneau de <b>${esc2(d.offreNom||'?')}</b> · ${fD(d.dk)} · ${fT(d.s)}–${fT(d.e)} ${DEM_POSTES[d.poste]||''} ${esc2(d.poste||'')}`;
   let btns='';
   if(att && d.type==='conge') btns=`<button style="${_BOK}" onclick="accepterConge('${d.id}')">Accepter + créer l'absence</button><button style="${_BNO}" onclick="statutDem('demandes','${d.id}','refusee')">Refuser</button>`;
+  else if(att && (d.type==='echange_reprise'||d.type==='depannage')) btns=`<button style="${_BOK}" onclick="accepterMouvement('${d.id}')">Accepter + placer</button><button style="${_BNO}" onclick="statutDem('demandes','${d.id}','refusee')">Refuser</button>`;
   else if(att) btns=`<button style="${_BOK}" onclick="statutDem('demandes','${d.id}','acceptee')">Accepter</button><button style="${_BNO}" onclick="statutDem('demandes','${d.id}','refusee')">Refuser</button>`;
   return `<div style="background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:9px">
     <div style="display:flex;align-items:center;gap:8px"><span style="font-size:18px">${lb[0]}</span><b style="font-size:14px">${esc2(d.empNom||'Équipier')}</b><span style="color:var(--muted);font-size:12px">· ${lb[1]}</span><span style="margin-left:auto">${demPill(d.statut)}</span></div>
@@ -3124,6 +3126,41 @@ function carteArret(d){
     ${att?`<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button style="${_BOK}" onclick="arretCreerAbsence('${d.id}')">Créer l'absence maladie</button><button style="${_BNO}" onclick="statutDem('arrets','${d.id}','traitee')">Marquer traité</button></div>`:''}</div>`;
 }
 function statutDem(coll,id,st){db.collection(coll).doc(id).update({statut:st,traiteLe:firebase.firestore.Timestamp.now()}).catch(e=>alert('Erreur: '+e.message));}
+// Accepter un échange/dépannage : contrôle des anomalies, puis déplacement du créneau
+function accepterMouvement(id){
+  const d=DEM.find(x=>x.id===id); if(!d) return;
+  const B=d.empId, dk=d.dk;
+  const sh={s:+d.s, e:+d.e, poste:d.poste||''};
+  if(!(sh.e>sh.s)){ alert("Créneau invalide."); return; }
+  const empB=(S.emps||[]).find(e=>e.id===B);
+  if(!empB){ alert("Équipier introuvable (fiche supprimée ?)."); return; }
+  const nomB=nomEmp(B, d.empNom);
+  const futur=[...shifts(dk,B), sh];
+  // Contrôles (anomalies) avant acceptation
+  const probs=[];
+  try{ if(typeof inContract==='function' && !inContract(empB,dk)) probs.push("hors de sa période de contrat"); }catch(e){}
+  try{ if(typeof isAvail==='function' && !isAvail(empB,dk,sh.s,sh.e)) probs.push("hors de ses disponibilités déclarées"); }catch(e){}
+  if(shifts(dk,B).some(x=>x.s<sh.e && x.e>sh.s)) probs.push("chevauche un créneau qu'il a déjà ce jour-là");
+  let errs=[], warns=[];
+  try{ const r=legalCheck(B,dk,futur); errs=r.errs||[]; warns=r.warns||[]; }catch(e){}
+  const anomalies=[...probs, ...errs, ...warns];
+  let msg=`Placer ce créneau sur ${nomB} ?\n${fD(dk)} · ${fT(sh.s)}–${fT(sh.e)} ${d.poste||''}`;
+  if(anomalies.length) msg+=`\n\n⚠️ ATTENTION, ça crée :\n• ${anomalies.join('\n• ')}\n\nAccepter quand même ?`;
+  if(!confirm(msg)) return;
+  // Déplacement : on ajoute le créneau au repreneur
+  setShifts(dk, B, futur);
+  // …et on le retire du donneur (échange) ou de l'absent (dépannage)
+  if(d.type==='echange_reprise'){
+    const offre=DEM.find(x=>x.id===d.offreId); const A=offre?offre.empId:null;
+    if(A){ setShifts(dk, A, shifts(dk,A).filter(x=>!(x.s===sh.s && x.e===sh.e))); }
+  } else if(d.type==='depannage'){
+    const absentId=(d.key||'').split('|')[0];
+    if(absentId && absentId!==B){ setShifts(dk, absentId, shifts(dk,absentId).filter(x=>!(x.s===sh.s && x.e===sh.e))); }
+  }
+  statutDem('demandes', id, 'acceptee');
+  if(curTab==='planning') renderPlanning();
+  alert(`✅ Créneau attribué à ${nomB}.`);
+}
 function accepterConge(id){
   const d=DEM.find(x=>x.id===id);if(!d)return;
   const type=d.congeType==='sans_solde'?'CSS':'CP';

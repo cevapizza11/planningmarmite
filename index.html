@@ -221,7 +221,7 @@ a{color:var(--gold)}
       <div style="font-size:9px;opacity:.7;letter-spacing:.8px">PLANIFICATION DU PERSONNEL</div>
     </div>
     <div style="display:flex;align-items:center;gap:8px">
-      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.31/12/2026 16:00</div>
+      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.31/12/2026 16:30</div>
       <div id="sync-dot" style="width:8px;height:8px;border-radius:50%;background:var(--gold);transition:background .3s" title="Sync Firebase"></div>
     </div>
   </div>
@@ -536,22 +536,34 @@ async function pvChargerSemaine(force){
   if(curTab==='planning'||curTab==='agent')refreshTab();
 }
 // CA du jour = prévision, sauf si un CA a été tapé à la main (source « manuel »)
+// Chiffre du jour tiré d'une prévision : couverts = couverts prévus (clientsMoy), CA = CA prévu.
+// Le ticket est recalculé CA ÷ couverts, pour que le planning retrouve exactement les couverts prévus.
+function pvFc(p){
+  if(!p)return null;
+  const cv=Math.max(0,Math.round(+p.clientsMoy||0)),pm=+p.pm||+S.par.ticketMoyen||25;
+  let ca=+p.caMoy||0;if(!(ca>0)&&cv>0)ca=cv*pm;
+  if(!(ca>0))return null;
+  const tm=cv>0?Math.round(ca/cv*100)/100:pm;
+  return{ca:Math.round(ca),ticketMoyen:tm,source:'prevision',cv:cv||Math.round(ca/tm)};
+}
+function pvOuvrirApp(){window.open('https://cevapizza11.github.io/prevision/','_blank');}
 function pvAppliquerCA(){
   let change=false;
   days().forEach(d=>{
-    const dk=iso(d),p=PV.cache[dk];if(!p||!p.caMoy)return;
-    const f=S.fc[dk]||{};
+    const dk=iso(d),p=PV.cache[dk];if(!p)return;
+    const f=S.fc[dk]||{},v=pvFc(p);
+    if(!v){if(f.source==='prevision'){delete S.fc[dk];change=true;}return;}
     // Ton chiffre tapé à la main est gardé s'il est PLUS RÉCENT que la prévision enregistrée ;
     // une prévision ré-enregistrée après (ou un chiffre de simulation) est remplacée par la prévision.
     if(f.ca&&f.source==='manuel'&&+f.t&&+f.t>(+p.enregistreLe||0))return;
-    const ca=Math.round(p.caMoy),tm=+p.pm||S.par.ticketMoyen||25;
+    const ca=v.ca,tm=v.ticketMoyen;
     if(+f.ca!==ca||+f.ticketMoyen!==tm||f.source!=='prevision'){S.fc[dk]={ca,ticketMoyen:tm,source:'prevision'};change=true;}
   });
   if(change)autoSave();
 }
 function pvUtiliser(dk){
-  const p=PV.cache[dk];if(!p)return;
-  S.fc[dk]={ca:Math.round(p.caMoy),ticketMoyen:+p.pm||S.par.ticketMoyen||25,source:'prevision'};
+  const v=pvFc(PV.cache[dk]);if(!v)return;
+  S.fc[dk]={ca:v.ca,ticketMoyen:v.ticketMoyen,source:'prevision'};
   autoSave();refreshTab();
 }
 // Personnes planifiées sur un créneau [deb, deb+30 min[ (option : sur un poste)
@@ -604,7 +616,7 @@ function pvCarteJour(dk){
   return`<div class="card" style="padding:10px 12px;margin-bottom:8px;border-left:4px solid ${ma.length?'var(--red)':'var(--green-deep)'}">
     <div class="row" style="justify-content:space-between;gap:6px;flex-wrap:wrap">
       <span style="font-size:12px;font-weight:700;color:var(--text)">🔮 Prévision : ${fNum(p.clientsMoy)} couverts · ${fNum(Math.round(p.caMoy))} € · pic ${pic.v} personnes à ${pic.h}</span>
-      ${f.source!=='prevision'&&f.ca?`<button class="btn-sec" style="font-size:11px" onclick="pvUtiliser('${dk}')">Utiliser le CA prévu (${fNum(Math.round(p.caMoy))} €)</button>`:''}
+      ${f.source!=='prevision'&&f.ca?`<button class="btn-sec" style="font-size:11px" onclick="pvUtiliser('${dk}')">Utiliser le CA prévu (${fNum(Math.round(+p.caMoy||0))} €)</button>`:''}
     </div>
     <div style="font-size:10px;color:var(--muted);margin:2px 0 6px">${p.meteo?'Météo : '+p.meteo+' · ':''}${p.event&&p.event!=='non'?'Événement : '+p.event+' · ':''}enregistrée le ${p.enregistreLe?new Date(p.enregistreLe).toLocaleString('fr-FR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'—'}${f.source==='manuel'?' · ⚠️ CA tapé à la main utilisé pour les ratios':''}</div>
     ${ma.length?ma.map(x=>`<div style="font-size:12px;color:var(--red)">⚠️ ${x.ico} ${x.lib} : il manque ${x.plage.max} personne${x.plage.max>1?'s':''} de ${fT(x.plage.deb)} à ${fT(x.plage.fin)}</div>`).join(''):'<div style="font-size:12px;color:var(--green);font-weight:600">✅ Le planning couvre le besoin prévu sur toute la journée</div>'}
@@ -1352,13 +1364,16 @@ function agRegles(){
 }
 // Origine des couverts d'un jour dans l'onglet agent (🔮 prévision / ✋ tapé / 🧪 simulation)
 function agSrcTag(dk){
-  const f=S.fc[dk]||{},p=PV.cache[dk];
-  if(f.source==='prevision')return`<div style="font-size:10px;color:var(--violet);font-weight:700">🔮 prévision</div>`;
-  const pv=p&&p.caMoy?Math.round(p.caMoy/(+p.pm||S.par.ticketMoyen||25)):0;
-  const lien=pv?`<a href="#" style="color:var(--violet);font-weight:700" onclick="pvUtiliser('${dk}');return false">🔮 ${pv} prévus</a>`:'';
-  if(f.ca&&f.source==='manuel')return`<div style="font-size:10px;color:var(--muted)">✋ tapé${lien?' · '+lien:''}</div>`;
-  if(f.ca&&f.source==='sim')return`<div style="font-size:10px;color:var(--orange)">🧪 simulation${lien?' · '+lien:''}</div>`;
-  return lien?`<div style="font-size:10px">${lien}</div>`:'';
+  const f=S.fc[dk]||{},p=PV.cache[dk],v=pvFc(p);
+  const app=`<a href="#" title="Ouvrir l'appli Prévisions" style="color:var(--violet)" onclick="pvOuvrirApp();return false">↗</a>`;
+  const st='font-size:10px;line-height:1.4';
+  if(p&&!v)return`<div style="${st};color:var(--orange)">🔮 prévision à 0 couvert ${app}</div>`;
+  if(f.source==='prevision'&&v)return`<div style="${st};color:var(--violet);font-weight:700">🔮 ${v.cv} couv. prévus ${app}</div>`;
+  if(f.source==='prevision')return`<div style="${st};color:var(--muted)">🔮 pas de prévision lue ${app}</div>`;
+  const lien=v?`<a href="#" style="color:var(--violet);font-weight:700" onclick="pvUtiliser('${dk}');return false">🔮 utiliser ${v.cv} prévus</a> ${app}`:'';
+  if(f.ca&&f.source==='manuel')return`<div style="${st};color:var(--muted)">✋ tapé${lien?' · '+lien:''}</div>`;
+  if(f.ca&&f.source==='sim')return`<div style="${st};color:var(--orange)">🧪 simulation${lien?' · '+lien:''}</div>`;
+  return`<div style="${st}">${lien||`<span style="color:var(--muted)">pas de prévision</span> ${app}`}</div>`;
 }
 function agPvBandeau(){
   if(!PV.user)return`<div style="font-size:12px;color:var(--red);margin-bottom:6px;font-weight:700">🔴 Prévisions non reliées sur cet appareil : les couverts de l'appli Prévisions ne peuvent pas être lus. <a href="#" onclick="showTab('params');return false">⚙️ Params → Liaison avec l'appli Prévisions</a></div>`;
@@ -1424,7 +1439,7 @@ function renderAgent(){
       <label style="font-size:11px;color:var(--text-2)">Midi&nbsp;<input class="fc-inp" type="number" min="1" step="0.5" value="${+S.par.genMidiH||2}" style="width:48px" onchange="S.par.genMidiH=Math.max(0.5,+this.value||2);autoSave();renderAgent()"> h</label>
       <label style="font-size:11px;color:var(--text-2)">Soir&nbsp;<input class="fc-inp" type="number" min="1" step="0.5" value="${+S.par.genSoirH||4}" style="width:48px" onchange="S.par.genSoirH=Math.max(0.5,+this.value||4);autoSave();renderAgent()"> h</label>
       <button class="btn-sec" onclick="showTab('planning')">📅 Voir le planning</button>
-      <button class="btn-sec" onclick="window.open('https://cevapizza11.github.io/prevision/','_blank')">🔮 Ouvrir les Prévisions ↗</button>
+      <button class="btn-sec" onclick="pvOuvrirApp()">🔮 Ouvrir les Prévisions ↗</button>
     </div>
     <div style="font-size:11px;color:var(--muted);margin-top:6px">⚡ Générer : pour chaque poste clé (Moule, Frite, Bar, Salle), pose un créneau minimum sur le coup de feu — <b>${+S.par.genMidiH||2} h au midi</b> et <b>${+S.par.genSoirH||4} h au soir</b> (réglables ci-dessus) — puis affecte les équipiers et affiche les heures/équipiers manquants. Au rush, l'effectif de chaque poste suit <b>automatiquement</b> la courbe des prévisions : au minimum 1 par poste (4 au rush), et plus si la courbe en demande plus. Les postes Plonge/Sauce gardent la trame. Ce qui n'est pas pourvu reste en 🟨 « À pourvoir ». Résultat en brouillon (à valider/annuler dans Planning). <i>La prévision de la semaine est chargée automatiquement avant de générer.</i></div>
   </div>
@@ -3109,7 +3124,7 @@ function pvCarteParams(){
       • Lecture seule des prévisions enregistrées dans l'appli Prévisions (une par date). Mot de passe non enregistré, liaison à faire une fois par appareil.<br>
       • <b>CA du jour</b> : rempli automatiquement avec le CA prévu, et mis à jour si la prévision change (🔮), dans l'onglet Planning comme dans l'onglet Agent (chaque semaine affichée est lue).<br>
       • <b>CA ou couverts tapés à la main</b> (✋) : gardés tant que tu ne ré-enregistres pas la prévision de ce jour ; une prévision enregistrée APRÈS ta saisie la remplace. Les chiffres de simulation (🧪) sont toujours remplacés par la prévision. Un lien « 🔮 X prévus » permet de revenir au chiffre prévu.<br>
-      • <b>Ticket</b> = panier moyen par couvert de la prévision, donc transactions = couverts prévus (utilisé par les ratios ci-dessous et par ⚡ Générer).<br>
+      • <b>Couverts</b> = couverts prévus par l'appli Prévisions ; <b>ticket</b> = CA prévu ÷ couverts prévus, donc transactions = couverts prévus (utilisé par les ratios ci-dessous et par ⚡ Générer).<br>
       • <b>Besoin par créneau de 30 min</b> : personnel prévu par l'appli Prévisions, comparé aux personnes planifiées sur toute la demi-heure.<br>
       • Postes reliés par leur nom : Moule ↔ marmites, Frite ↔ friteuses, Remplissage, Salle, Bar. Un poste absent du planning est signalé (créer un poste « Remplissage » pour le suivre).<br>
       • En-tête du planning : <b>planifiés / besoin</b> par heure (besoin = le plus haut des deux demi-heures). Rouge = manque, orange = sureffectif d'au moins ${PV_SEUIL_SUREFFECTIF} personnes, vert = couvert.<br>

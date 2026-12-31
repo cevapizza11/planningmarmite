@@ -221,7 +221,7 @@ a{color:var(--gold)}
       <div style="font-size:9px;opacity:.7;letter-spacing:.8px">PLANIFICATION DU PERSONNEL</div>
     </div>
     <div style="display:flex;align-items:center;gap:8px">
-      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.31/12/2026 16:30</div>
+      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.31/12/2026 16:45</div>
       <div id="sync-dot" style="width:8px;height:8px;border-radius:50%;background:var(--gold);transition:background .3s" title="Sync Firebase"></div>
     </div>
   </div>
@@ -1385,7 +1385,7 @@ function renderAgent(){
   const el=document.getElementById('tab-agent');if(!el)return;
   if(!METEO.charge)agMeteoCharger();
   pvInit();if(PV.user&&!PV.semaines[iso(MON)])pvChargerSemaine();
-  const a=AG(),dks=days().map(iso),J=dks.map(agJour);
+  const a=AG(),dks=days().map(iso),J=dks.map(dk=>agJour(dk)); // ⚠️ pas map(agJour) : map passe l'index en 2e argument (= « simulation »)
   const test=typeof TEST_MODE!=='undefined'&&TEST_MODE;
   const sel=(v,opts,on)=>`<select class="tag-select" style="width:auto;padding:5px 6px;font-size:12px" onchange="${on}">${opts}</select>`;
   const lignes=J.map(j=>{

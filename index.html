@@ -81,6 +81,7 @@ button,input,select,textarea{font-family:inherit;cursor:pointer}
 .fc-lbl{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--text-2);font-weight:600}
 .fc-inp{width:72px;padding:4px 6px;border:1px solid var(--blue-bg);border-radius:7px;font-size:13px;text-align:center;outline:none}
 .badge{display:inline-flex;align-items:center;gap:3px;padding:3px 8px;border-radius:6px;font-size:11px;font-weight:700}
+.ag-tab td,.ag-tab th{padding:5px 4px;border-bottom:1px solid var(--blue-bg);vertical-align:middle}
 .hint{display:flex;gap:6px;padding:6px 10px;background:var(--bg);border:1px solid var(--blue-bg);border-radius:8px;font-size:11px;color:var(--gold);line-height:1.5}
 .tl-outer{background:var(--surface);border-radius:10px;border:1px solid var(--blue-bg);overflow:hidden;box-shadow:0 1px 4px rgba(0,0,0,.07)}
 .sec-hdr{display:flex;border-top:1px solid;border-bottom:1px solid}
@@ -102,7 +103,7 @@ button,input,select,textarea{font-family:inherit;cursor:pointer}
   body{overflow:visible!important;height:auto!important}
   #app,#loading{display:none!important}
   #print-area{display:block!important}
-  .print-page{page-break-after:always;padding:12mm;font-family:Arial,sans-serif}
+  .print-page{page-break-after:always;padding:12mm;font-family:Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}
   .print-page:last-child{page-break-after:avoid}
 }
 ::-webkit-scrollbar{height:6px;width:5px}
@@ -186,6 +187,7 @@ a{color:var(--gold)}
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 
 <div id="loading">
   <div style="font-size:40px">🫙</div>
@@ -219,12 +221,13 @@ a{color:var(--gold)}
       <div style="font-size:9px;opacity:.7;letter-spacing:.8px">PLANIFICATION DU PERSONNEL</div>
     </div>
     <div style="display:flex;align-items:center;gap:8px">
-      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.04/12/2026 13:55</div>
+      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.31/12/2026 12:39</div>
       <div id="sync-dot" style="width:8px;height:8px;border-radius:50%;background:var(--gold);transition:background .3s" title="Sync Firebase"></div>
     </div>
   </div>
   <nav class="nav">
     <button class="nav-btn active" data-tab="planning" onclick="showTab('planning')"><span class="ico">📅</span>Planning</button>
+    <button class="nav-btn" data-tab="agent" onclick="showTab('agent')"><span class="ico">🤖</span>Agent</button>
     <button class="nav-btn" data-tab="trames" onclick="showTab('trames')"><span class="ico">📐</span>Trames</button>
     <button class="nav-btn" data-tab="tableau" onclick="showTab('tableau')"><span class="ico">📊</span>Tableau</button>
     <button class="nav-btn" data-tab="position" onclick="showTab('position')"><span class="ico">📋</span>Position</button>
@@ -238,6 +241,7 @@ a{color:var(--gold)}
   </nav>
   <div class="main">
     <div id="tab-planning"></div>
+    <div id="tab-agent" style="display:none"></div>
     <div id="tab-trames" style="display:none"></div>
     <div id="tab-tableau"  style="display:none"></div>
     <div id="tab-position" style="display:none"></div>
@@ -267,6 +271,8 @@ firebase.initializeApp({
   appId:             "1:483578019330:web:f15b69bfd7d652b773711b"
 });
 const db     = firebase.firestore();
+// Vraie appli (la copie de test « planningtest » utilise TEST_MODE = true et le doc « state-test »)
+const TEST_MODE = false;
 const DOCREF = db.collection('marmite-planning').doc('state');
 const auth   = firebase.auth();
 // 🔒 Seul ce compte (email vérifié) peut lire/écrire les données sensibles (collection employees-private)
@@ -353,7 +359,10 @@ let S={
   par:{ratioMoule:80,ratioFrite:100,ratioSalle:80,seuilBar:1500,seuilPlo:50,ticketMoyen:25},
   postesConfig:[...DEFAULT_POSTES],
   trames:[],
-  open:{}
+  open:{},
+  fixes:null,brouillon:false,
+  agMeteo:{},agNiv:{},agRapport:null,simEmps:[],simSeul:true,
+  pub:{} // jours en brouillon : {dk:{plan,open}} = la version encore publiée (celle que voient les équipiers)
 };
 let MON=monday(new Date()),SEL=iso(new Date()),curTab='planning';
 let saveT=null,DRAG=null,_unsub=null,_unsubEmps=null,_unsubTemplates=null,_rhEmpTab='identite';
@@ -422,15 +431,15 @@ function calcNeeds(f){
 function prodBadge(dk){
   const f=S.fc[dk]||{},ca=+(f.ca)||0;
   if(!ca)return'';
-  const totalMin=S.emps.reduce((s,e)=>s+shifts(dk,e.id).reduce((ss,sh)=>ss+(sh.e-sh.s),0),0);
+  const totalMin=S.emps.reduce((s,e)=>s+shifts(dk,e.id).reduce((ss,sh)=>ss+(sh.fixe?0:(sh.e-sh.s)),0),0);
   const h=totalMin/60;
   if(h<=0)return`<div style="padding:5px 10px;background:var(--bg);border:1px solid var(--gold);border-radius:8px;font-size:11px;color:var(--orange)">📈 Planifiez des créneaux pour voir la productivité</div>`;
-  const eph=Math.round(ca/h),ne=S.emps.filter(e=>shifts(dk,e.id).length>0).length,epe=ne?Math.round(ca/ne):0;
-  const col=eph>=250?'#A5F3C2':eph>=150?'#F7CFA1':'#F1A7A7';
-  const bg=eph>=250?'#161A23':eph>=150?'#161A23':'#161A23';
-  const bd=eph>=250?'#287049':eph>=150?'#6F632E':'#6F2937';
+  const eph=Math.round(ca/agTv()/h),min=+AG().prodMin||0,ne=S.emps.filter(e=>shifts(dk,e.id).length>0).length,epe=ne?Math.round(ca/ne):0;
+  const col=!min?'#F7CFA1':eph>=min?'#A5F3C2':'#F1A7A7'; // vert = minimum tenu, rouge = en dessous, orange = pas de contrôle
+  const bg='#161A23';
+  const bd=!min?'#6F632E':eph>=min?'#287049':'#6F2937';
   return`<div id="prod-badge" style="padding:5px 12px;background:${bg};border:1px solid ${bd};border-radius:9px;font-size:12px;color:${col};font-weight:700;white-space:nowrap">
-    📈 ${fNum(eph)} €/h &nbsp;·&nbsp; <span style="font-size:11px;font-weight:500">${h.toFixed(1)}h planifiées</span> &nbsp;·&nbsp; <span style="font-size:11px;font-weight:500">${fNum(epe)} €/équipier</span>
+    📈 ${fNum(eph)} € HT/h${min?` <span style="font-size:11px;font-weight:500">(mini ${fNum(min)})</span>`:''} &nbsp;·&nbsp; <span style="font-size:11px;font-weight:500">${h.toFixed(1)}h planifiées</span> &nbsp;·&nbsp; <span style="font-size:11px;font-weight:500">${fNum(epe)} € TTC/équipier</span>
   </div>`;
 }
 function weekRecap(){
@@ -545,7 +554,7 @@ function pvUtiliser(dk){
 }
 // Personnes planifiées sur un créneau [deb, deb+30 min[ (option : sur un poste)
 function pvPlanifies(dk,deb,posteId){
-  return S.emps.filter(e=>shifts(dk,e.id).some(sh=>sh.s<=deb&&sh.e>=deb+30&&(!posteId||(sh.poste||mainP(e))===posteId))).length;
+  return S.emps.filter(e=>shifts(dk,e.id).some(sh=>!sh.fixe&&sh.s<=deb&&sh.e>=deb+30&&(!posteId||(sh.poste||mainP(e))===posteId))).length;
 }
 // Besoin total prévu pour une heure (max des deux demi-heures)
 function pvBesoinHeure(dk,h){
@@ -608,7 +617,11 @@ function dot(s){const d=document.getElementById('sync-dot');if(d)d.style.backgro
 function autoSave(){clearTimeout(saveT);saveT=setTimeout(dbSave,1500);}
 function dbSave(){
   dot('sync');
-  const {emps,templates,...rest}=S;
+  const {emps,templates,pub,...rest}=S;
+  // Brouillon : « plan » garde la version publiée (lue par l'appli équipier), le brouillon est rangé à part jusqu'à ✅ Valider
+  const bj=S.brouillon?Object.keys(pub||{}):[];
+  rest.planBrouillon={};rest.openAvant={};
+  if(bj.length){rest.plan={...S.plan};bj.forEach(dk=>{rest.planBrouillon[dk]=S.plan[dk]||{};rest.openAvant[dk]=pub[dk].open||[];rest.plan[dk]=pub[dk].plan||{};});}
   DOCREF.set(rest)
     .then(()=>dot('ok'))
     .catch(e=>{console.error('Save:',e);dot('err');});
@@ -621,11 +634,878 @@ function applyData(d){
   if(d.postesConfig&&d.postesConfig.length)S.postesConfig=d.postesConfig;
   if(Array.isArray(d.trames))S.trames=d.trames;
   if(d.open&&typeof d.open==='object')S.open=d.open;
+  if(Array.isArray(d.fixes))S.fixes=d.fixes;
+  if(d.brouillon!==undefined)S.brouillon=d.brouillon;
+  if(d.agMeteo)S.agMeteo=d.agMeteo;
+  if(d.agNiv)S.agNiv=d.agNiv;
+  if(d.agRapport!==undefined)S.agRapport=d.agRapport;
+  if(d.simSeul!==undefined)S.simSeul=d.simSeul;
+  if(Array.isArray(d.simEmps)){S.simEmps=d.simEmps;agSimMerge();}
   if(d.plan){
     const np={};
     for(const dk in d.plan){np[dk]={};for(const eid in d.plan[dk]){const v=d.plan[dk][eid];np[dk][eid]=Array.isArray(v)?v:(v&&v.s!=null?[v]:[]);}}
+    S.pub={};
+    if(d.brouillon&&d.planBrouillon)for(const dk in d.planBrouillon){S.pub[dk]={plan:np[dk]||{},open:(d.openAvant||{})[dk]||[]};np[dk]=d.planBrouillon[dk]||{};}
     S.plan=np;
   }
+}
+
+
+// ═══════════════════════════════════
+// 🤖 AGENT PLANNING
+// Lit les couverts prévus et la météo, choisit un niveau (mini / léger / calme / normal / fort)
+// pour le midi et pour le soir, prend les créneaux dans les trames de l'agent,
+// puis place les équipiers sur toute la semaine en respectant les règles.
+// ═══════════════════════════════════
+const AG_NIV=['mini','leger','calme','normal','fort'];             // « leger » : niveau intermédiaire (5 personnes), saison seulement
+const AG_NIV_L={mini:'Mini',leger:'Léger',calme:'Calme',normal:'Normal',fort:'Fort'};
+const AG_NIV_AV=['mini','calme','normal'];                         // niveaux d'avant-saison (pas de « fort »)
+const AG_KEYS=['mini','leger','calme','normal','fort','avant_mini','avant_calme','avant_normal'];
+const AG_KEY_L={mini:'🤖 Agent · Mini',leger:'🤖 Agent · Léger',calme:'🤖 Agent · Calme',normal:'🤖 Agent · Normal',fort:'🤖 Agent · Fort',avant_mini:'🤖 Avant-saison · Mini',avant_calme:'🤖 Avant-saison · Calme',avant_normal:'🤖 Avant-saison · Normal'};
+const AG_JEU_L={saison:'Saison',avant:'Avant-saison',ferme:'Fermé'};
+const AG_MOIS=['','Janvier','Février','Mars','Avril','Mai','Juin','Juillet','Août','Septembre','Octobre','Novembre','Décembre'];
+const AG_JS=['','Lun','Mar','Mer','Jeu','Ven','Sam','Dim'];
+function agKey(jeu,niv){return jeu==='avant'?'avant_'+(niv==='fort'?'normal':niv):niv;}
+const AG_MET=['chaud','beau','couvert','pluie'];
+const AG_MET_L={chaud:'☀️🔥 Beau et chaud',beau:'☀️ Beau',couvert:'☁️ Couvert',pluie:'🌧️ Pluie'};
+const AG_MET_I={chaud:'☀️🔥',beau:'☀️',couvert:'☁️',pluie:'🌧️'};
+const AG_DEF={
+  split:{chaud:30,beau:40,couvert:45,pluie:55},   // % des couverts du jour faits le midi
+  seuilChaud:28,                                   // °C maxi à partir duquel « beau » devient « beau et chaud »
+  seuilPluie:2,                                    // mm de pluie dans la journée à partir desquels on compte « pluie »
+  coupure:17*60,                                   // un créneau qui commence avant cette heure appartient au midi
+  midi:{leger:50,calme:80,normal:150,fort:220},    // couverts du midi à partir desquels on passe en léger / calme / normal / fort (en dessous : mini)
+  soir:{leger:80,calme:120,normal:240,fort:340},   // couverts du soir à partir desquels on passe en léger / calme / normal / fort
+  avMidi:{calme:30,normal:70},                     // avant-saison : couverts du midi pour passer en calme / normal
+  avSoir:{calme:45,normal:100},                    // avant-saison : couverts du soir pour passer en calme / normal
+  prodMin:110,                                     // CA HT minimum par heure d'équipier (0 = pas de contrôle)
+  tva:11,                                          // TVA moyenne en % : CA HT = CA TTC ÷ (1 + TVA) — 10 % plats et boissons sans alcool, 20 % alcool
+  prodMode:'jour',                                 // contrôle de la productivité sur la journée entière ou sur chaque service
+  depasse:4,                                       // heures possibles au-delà du contrat dans la semaine (salariés non annualisés)
+  annu:{actif:true,plafond:44,debut:'',fin:''},    // annualisation sur la saison : plafond hebdo, dates (vides = déduites des périodes)
+  trames:{},
+  // Périodes : jeu de trames et jours d'ouverture de chaque mois (1 = lundi … 7 = dimanche)
+  // Périodes : trames, jours d'ouverture (1 = lundi … 7 = dimanche), couverts moyens prévus par jour ouvert, CDD et extras prévus
+  periodes:{1:{jeu:'ferme',jours:[],couv:0,cdd:0,extra:0},2:{jeu:'ferme',jours:[],couv:0,cdd:0,extra:0},
+    3:{jeu:'avant',jours:[5,6,7],couv:70,cdd:0,extra:0},4:{jeu:'avant',jours:[3,4,5,6,7],couv:110,cdd:0,extra:0},
+    5:{jeu:'avant',jours:[1,2,3,4,5,6,7],couv:160,cdd:0,extra:1},6:{jeu:'saison',jours:[1,2,3,4,5,6,7],couv:300,cdd:2,extra:0},
+    7:{jeu:'saison',jours:[1,2,3,4,5,6,7],couv:480,cdd:14,extra:0},8:{jeu:'saison',jours:[1,2,3,4,5,6,7],couv:500,cdd:14,extra:0},
+    9:{jeu:'saison',jours:[1,2,3,4,5,6,7],couv:300,cdd:2,extra:0},10:{jeu:'avant',jours:[3,4,5,6,7],couv:110,cdd:0,extra:0},
+    11:{jeu:'ferme',jours:[],couv:0,cdd:0,extra:0},12:{jeu:'ferme',jours:[],couv:0,cdd:0,extra:0}},
+  nbCdi:4,                                         // CDI annualisés prévus (en plus de Thomas)
+  extraJours:[6,7],                                // jours où viennent les extras (samedi, dimanche)
+  extraH:9,                                        // heures d'un extra par jour de présence
+  lat:43.18,lon:3.19,lieu:'Saint-Pierre-la-Mer'
+};
+function AG(){
+  const a=S.par.agent||{};
+  return{...AG_DEF,...a,split:{...AG_DEF.split,...(a.split||{})},midi:{...AG_DEF.midi,...(a.midi||{})},soir:{...AG_DEF.soir,...(a.soir||{})},avMidi:{...AG_DEF.avMidi,...(a.avMidi||{})},avSoir:{...AG_DEF.avSoir,...(a.avSoir||{})},trames:{...AG_DEF.trames,...(a.trames||{})},periodes:Object.fromEntries(Object.keys(AG_DEF.periodes).map(m=>[m,{...AG_DEF.periodes[m],...((a.periodes||{})[m]||{})}])),annu:{...AG_DEF.annu,...(a.annu||{})}};
+}
+// Les CA saisis et prévus sont TTC : on divise par ce coefficient pour obtenir le HT (toute la productivité est en HT)
+function agTv(){return 1+Math.max(0,+AG().tva||0)/100;}
+function agSet(path,val){
+  const a=AG();const ks=path.split('.');let o=a;
+  for(let i=0;i<ks.length-1;i++)o=o[ks[i]];
+  o[ks[ks.length-1]]=val;
+  S.par.agent=a;autoSave();
+}
+
+// ── Météo (Open-Meteo, gratuit, sans clé) ──
+const METEO={jours:{},statut:'',charge:false};
+async function agMeteoCharger(force){
+  if(METEO.charge&&!force)return;
+  METEO.charge=true;METEO.statut='chargement';
+  try{
+    const a=AG();
+    const url=`https://api.open-meteo.com/v1/forecast?latitude=${a.lat}&longitude=${a.lon}&daily=temperature_2m_max,precipitation_sum,weather_code&timezone=Europe%2FParis&forecast_days=16`;
+    const r=await fetch(url);if(!r.ok)throw new Error('HTTP '+r.status);
+    const j=await r.json(),d=j.daily||{};
+    (d.time||[]).forEach((dk,i)=>{METEO.jours[dk]={tmax:d.temperature_2m_max[i],pluie:d.precipitation_sum[i],code:d.weather_code[i]};});
+    METEO.statut='ok';
+  }catch(e){console.error('Météo :',e);METEO.statut='err';}
+  if(curTab==='agent')renderAgent();
+}
+function agMeteoAuto(dk){
+  const m=METEO.jours[dk];if(!m)return null;
+  const a=AG();
+  if((m.pluie||0)>=a.seuilPluie||m.code>=61)return'pluie';
+  if(m.code<=2)return(m.tmax||0)>=a.seuilChaud?'chaud':'beau';
+  return'couvert';
+}
+
+// ── Lecture d'une journée : couverts, météo, répartition, niveaux ──
+function agPeriode(dk){
+  const a=AG(),d=new Date(dk+'T12:00'),p=a.periodes[d.getMonth()+1]||{jeu:'saison',jours:[1,2,3,4,5,6,7]};
+  const ov=(S.agOuvert||{})[dk];
+  const ouvert=ov!==undefined?ov:(p.jeu!=='ferme'&&(p.jours||[]).includes(d.getDay()||7));
+  return{jeu:p.jeu==='ferme'?'avant':p.jeu,jeuMois:p.jeu,ouvert,force:ov!==undefined};
+}
+function agHeuresServ(key,serv,dk){
+  const a=AG(),k=JK[new Date(dk+'T12:00').getDay()],tr=agTrame(key);
+  const sl=tr?(tr.jours[k]||[]).map(x=>[x.poste,x.s,x.e]):AG_TRAMES_DEF[key];
+  return sl.filter(x=>serv==='midi'?x[1]<a.coupure:x[1]>=a.coupure).reduce((h,x)=>h+(x[2]-x[1])/60,0);
+}
+function agJour(dk,sim){
+  const a=AG(),f=sim?{}:(S.fc[dk]||{}),P=sim?{...agPeriode(dk),ouvert:(()=>{const d=new Date(dk+'T12:00'),p=a.periodes[d.getMonth()+1];return p.jeu!=='ferme'&&(p.jours||[]).includes(d.getDay()||7);})()}:agPeriode(dk);
+  const metAuto=sim?null:agMeteoAuto(dk),met=sim?(sim.met||'beau'):((S.agMeteo||{})[dk]||metAuto||'beau');
+  const base={dk,jeu:P.jeu,jeuMois:P.jeuMois,ouvert:P.ouvert,ouvForce:P.force,met,metAuto,metManuel:!!(S.agMeteo||{})[dk]};
+  if(!P.ouvert)return{...base,ferme:true,cov:0,ca:0,pct:+a.split[met],midi:0,soir:0,nm:null,ns:null,HM:0,HS:0,prodM:0,prodS:0,prodJ:0,ko:false,sansCA:false};
+  const cov=sim?sim.cov:getTrans(f),ca=sim?sim.cov*(+S.par.ticketMoyen||25):(cov?(+f.ca||0):0);
+  const pct=+a.split[met];
+  const midi=Math.round(cov*pct/100),soir=cov-midi,caM=ca*pct/100,caS=ca-caM; // CA en TTC
+  const NV=P.jeu==='avant'?AG_NIV_AV:AG_NIV;
+  const lv=(n,t)=>{const v=!cov?'normal':n>=t.fort?'fort':n>=t.normal?'normal':n>=t.calme?'calme':n>=t.leger?'leger':'mini';return NV.includes(v)?v:NV[NV.length-1];};
+  const av=P.jeu==='avant',tM=av?{...a.avMidi,fort:1e9}:a.midi,tS=av?{...a.avSoir,fort:1e9}:a.soir;
+  const cM=lv(midi,tM),cS=lv(soir,tS);
+  // Productivité : on baisse le niveau tant que le CA HT par heure d'équipier reste sous le minimum
+  let iM=NV.indexOf(cM),iS=NV.indexOf(cS);
+  const hM=i=>agHeuresServ(agKey(P.jeu,NV[i]),'midi',dk),hS=i=>agHeuresServ(agKey(P.jeu,NV[i]),'soir',dk);
+  const tv=agTv(),pr=(c,h)=>h?c/tv/h:Infinity;
+  if(a.prodMin>0&&cov){
+    if(a.prodMode==='service'){
+      while(iM>0&&pr(caM,hM(iM))<a.prodMin)iM--;
+      while(iS>0&&pr(caS,hS(iS))<a.prodMin)iS--;
+    }else{
+      while(pr(ca,hM(iM)+hS(iS))<a.prodMin&&(iM>0||iS>0)){
+        if(iM>0&&(iS===0||pr(caM,hM(iM))<=pr(caS,hS(iS))))iM--;else iS--;
+      }
+    }
+  }
+  const ov=sim?{}:((S.agNiv||{})[dk]||{});
+  const nm=(ov.midi&&NV.includes(ov.midi))?ov.midi:NV[iM],ns=(ov.soir&&NV.includes(ov.soir))?ov.soir:NV[iS];
+  const HM=agHeuresServ(agKey(P.jeu,nm),'midi',dk),HS=agHeuresServ(agKey(P.jeu,ns),'soir',dk);
+  const prodM=HM?caM/tv/HM:0,prodS=HS?caS/tv/HS:0,prodJ=HM+HS?ca/tv/(HM+HS):0;
+  const ko=a.prodMin>0&&cov?(a.prodMode==='service'?(prodM<a.prodMin||prodS<a.prodMin):prodJ<a.prodMin):false;
+  return{...base,cov,ca,pct,midi,soir,caM,caS,NV,
+    nm,ns,nmAuto:NV[iM],nsAuto:NV[iS],nmCouv:cM,nsCouv:cS,baisseM:NV.indexOf(cM)>iM,baisseS:NV.indexOf(cS)>iS,
+    HM,HS,prodM,prodS,prodJ,ko,sansCA:!cov};
+}
+function agSetOuvert(dk,v){if(!S.agOuvert)S.agOuvert={};if(v==='')delete S.agOuvert[dk];else S.agOuvert[dk]=v==='1';autoSave();renderAgent();}
+function agSetPeriode(m,champ,v){
+  const a=AG(),p={...a.periodes[m]};
+  if(champ==='jeu')p.jeu=v;
+  else{const j=+champ,l=new Set(p.jours||[]);if(v)l.add(j);else l.delete(j);p.jours=[...l].sort();}
+  a.periodes={...a.periodes,[m]:p};S.par.agent=a;autoSave();renderAgent();
+}
+function agSetMeteo(dk,v){if(!S.agMeteo)S.agMeteo={};if(v)S.agMeteo[dk]=v;else delete S.agMeteo[dk];autoSave();renderAgent();}
+function agSetNiv(dk,serv,v){if(!S.agNiv)S.agNiv={};const o=S.agNiv[dk]||{};if(v)o[serv]=v;else delete o[serv];S.agNiv[dk]=o;autoSave();renderAgent();}
+function agSetCouverts(dk,v){
+  const n=Math.max(0,Math.round(+v||0)),f=S.fc[dk]||{},tm=+f.ticketMoyen||+S.par.ticketMoyen||25;
+  if(!n){delete S.fc[dk];}else S.fc[dk]={ca:n*tm,ticketMoyen:tm,source:'manuel'};
+  autoSave();renderAgent();
+}
+
+// ── Trames de l'agent (créneaux modifiables dans l'onglet Trames) ──
+const AG_TRAMES_DEF={
+  avant_mini:[['Moule',630,870],['Salle',660,900],
+        ['Moule',1110,1380],['Salle',1110,1410]],
+  avant_calme:[['Moule',630,870],['Frite',660,870],['Salle',660,900],
+        ['Moule',1110,1380],['Frite',1110,1380],['Salle',1110,1410]],
+  avant_normal:[['Moule',630,870],['Frite',660,870],['Salle',660,900],['Bar',690,900],
+        ['Moule',1110,1380],['Frite',1110,1380],['Salle',1110,1410],['Bar',1110,1380]],
+  mini:[['Moule',660,900],['Frite',660,900],['Salle',690,900],
+        ['Moule',1110,1410],['Frite',1110,1380],['Salle',1110,1440]],
+  leger:[['Moule',660,900],['Frite',660,900],['Salle',690,900],['Bar',690,900],['Salle',690,870],
+         ['Moule',1110,1410],['Frite',1110,1380],['Salle',1110,1440],['Bar',1110,1380],['Salle',1140,1380]],
+  calme:[['Moule',570,1020],['Frite',570,1020],['Bar',690,1020],['Moule',690,870],['Frite',720,870],['Salle',690,870],['Salle',720,870],
+         ['Moule',1020,1440],['Frite',1020,1380],['Bar',1020,1380],['Moule',1110,1380],['Frite',1110,1380],['Salle',1110,1440],['Plonge',1140,1440]],
+  normal:[['Moule',570,1020],['Frite',570,1020],['Salle',570,870],['Moule',690,870],['Frite',690,870],['Bar',690,1020],['Bar',720,870],['Salle',720,870],['Salle',720,870],
+          ['Moule',1020,1440],['Frite',1020,1440],['Bar',1020,1380],['Moule',1110,1380],['Frite',1110,1380],['Bar',1140,1380],['Salle',1110,1440],['Salle',1140,1380],['Plonge',1140,1440]],
+  fort:[['Moule',570,1020],['Frite',570,1020],['Frite',570,870],['Salle',570,870],['Moule',690,870],['Bar',690,1020],['Salle',690,1020],['Bar',720,870],['Frite',720,870],['Salle',720,870],['Plonge',720,870],
+        ['Moule',1020,1440],['Frite',1020,1440],['Bar',1020,1380],['Salle',1020,1440],['Moule',1110,1380],['Frite',1110,1380],['Frite',1140,1380],['Bar',1110,1380],['Salle',1110,1380],['Salle',1140,1440],['Plonge',1140,1440]]
+};
+function agTrame(key){
+  const a=AG(),ts=getTrames();
+  return ts.find(t=>t.id===a.trames[key])||ts.find(t=>t.agent===key)||null;
+}
+function agCreerTrames(force){
+  const a=AG();let n=0;
+  AG_KEYS.forEach(niv=>{
+    if(agTrame(niv)&&!force)return;
+    const jours={};
+    DISPO_JOURS.forEach(j=>{jours[j.k]=AG_TRAMES_DEF[niv].map(([p,s,e])=>({id:uid(),poste:pidOr(p),s,e}));});
+    const old=agTrame(niv);
+    const tr={id:old?old.id:uid(),nom:old?old.nom:AG_KEY_L[niv],agent:niv,jours};
+    if(old)S.trames[S.trames.indexOf(old)]=tr;else getTrames().push(tr);
+    a.trames[niv]=tr.id;n++;
+  });
+  S.par.agent=a;autoSave();
+  return n;
+}
+function agSlotsJour(dk,J){
+  const a=AG(),k=JK[new Date(dk+'T12:00').getDay()];
+  if(J.ferme)return[];
+  const tm=agTrame(agKey(J.jeu,J.nm)),ts=agTrame(agKey(J.jeu,J.ns));
+  const midi=tm?daySlots(tm,k).filter(sl=>sl.s<a.coupure):[];
+  const soir=ts?daySlots(ts,k).filter(sl=>sl.s>=a.coupure):[];
+  return[...midi.map(sl=>({...sl,serv:'midi'})),...soir.map(sl=>({...sl,serv:'soir'}))];
+}
+
+// ── Annualisation : compteur d'heures sur la saison ──
+function agSaison(dk){
+  const a=AG(),y=+dk.slice(0,4);
+  if(a.annu.debut&&a.annu.fin)return{debut:a.annu.debut,fin:a.annu.fin,auto:false};
+  const ms=[];for(let m=1;m<=12;m++){const p=a.periodes[m];if(p&&p.jeu!=='ferme'&&(p.jours||[]).length)ms.push(m);}
+  if(!ms.length)return null;
+  const m1=Math.min(...ms),m2=Math.max(...ms);
+  return{debut:`${y}-${p2(m1)}-01`,fin:iso(new Date(y,m2,0)),auto:true};
+}
+function agNbSem(d1,d2){return Math.max(0,(new Date(d2+'T12:00')-new Date(d1+'T12:00'))/864e5+1)/7;}
+function agAnnualise(e){return AG().annu.actif&&(e._contractType||'CDI')!=='CDD';}
+function agCompteur(e,lundi){
+  const s=agSaison(lundi);if(!s)return null;
+  const dim=iso(addD(new Date(lundi+'T12:00'),6));
+  const obj=agNbSem(s.debut,s.fin)*(+e.heures||35);
+  let avant=0,semaine=0;
+  for(const dk in S.plan){
+    if(dk<s.debut||dk>s.fin)continue;
+    const h=shifts(dk,e.id).reduce((x,y)=>x+y.e-y.s,0)/60;
+    if(dk<lundi)avant+=h;else if(dk<=dim)semaine+=h;
+  }
+  const semRest=Math.max(1,Math.ceil(agNbSem(lundi>s.debut?lundi:s.debut,s.fin)-1e-6));
+  const reste=obj-avant;
+  return{obj,avant,semaine,reste,semRest,rythme:reste/semRest,debut:s.debut,fin:s.fin,dansSaison:dim>=s.debut&&lundi<=s.fin};
+}
+
+// ── Moteur de placement ──
+// Construit toute la semaine d'un coup, plusieurs essais, garde le meilleur.
+function agMoteur(slotsByDay,base,budgetMs){
+  const a=AG(),dks=Object.keys(slotsByDay).sort(),wk=new Set(dks);
+  const emps=S.emps.filter(e=>e.actif!==false);
+  // Plafond et cible d'heures de la semaine : annualisés → rythme à tenir pour finir la saison ; autres → contrat
+  const PL=Math.min(+a.annu.plafond||44,LG('lgMaxSem'));
+  const CB={};emps.forEach(e=>{const c=agAnnualise(e)?agCompteur(e,dks[0]):null;
+    CB[e.id]=c&&c.dansSaison?{cap:PL,cible:Math.max(0,Math.min(PL,c.rythme)),prio:Math.max(0,Math.min(.3,(c.rythme-(+e.heures||35))/(+e.heures||35)))}:{cap:(+e.heures||35)+(+a.depasse||0),cible:+e.heures||35,prio:0};});
+  const qual=(e,dk,sl)=>(e.postes||[]).includes(sl.poste)&&!absOn(e.id,dk)&&inContract(e,dk)&&isAvail(e,dk,sl.s,sl.e);
+  const all=[];dks.forEach(dk=>slotsByDay[dk].forEach(sl=>all.push({dk,sl,nq:emps.filter(e=>qual(e,dk,sl)).length})));
+  const t0=Date.now();let best=null,iter=0;
+  const clone=p=>{const o={};for(const dk in p){o[dk]={};for(const id in p[dk])o[dk][id]=p[dk][id].slice();}return o;};
+  function essai(rnd){
+    const np=clone(base),hrs={},nbj={};
+    emps.forEach(e=>{hrs[e.id]=0;nbj[e.id]=0;dks.forEach(dk=>{const l=(np[dk]||{})[e.id]||[];if(l.length)nbj[e.id]++;hrs[e.id]+=l.reduce((s,x)=>s+x.e-x.s,0)/60;});});
+    const get=(d,eid)=>wk.has(d)?((np[d]||{})[eid]||[]):shifts(d,eid);
+    const ok=(e,dk,sl)=>{
+      if(!qual(e,dk,sl))return false;
+      const cur=(np[dk]||{})[e.id]||[];
+      if(cur.some(x=>x.s<sl.e&&x.e>sl.s))return false;
+      if(hrs[e.id]+(sl.e-sl.s)/60>CB[e.id].cap)return false;
+      return!legalCheck(e.id,dk,[...cur,{s:sl.s,e:sl.e,poste:sl.poste}],get).errs.length;
+    };
+    const put=(e,dk,sl)=>{if(!np[dk])np[dk]={};const cur=np[dk][e.id]||[];if(!cur.length)nbj[e.id]++;np[dk][e.id]=[...cur,{s:sl.s,e:sl.e,poste:sl.poste}].sort((x,y)=>x.s-y.s);hrs[e.id]+=(sl.e-sl.s)/60;};
+    const del=(e,dk,sl)=>{const cur=np[dk][e.id].filter(x=>!(x.s===sl.s&&x.e===sl.e&&x.poste===sl.poste));np[dk][e.id]=cur;if(!cur.length)nbj[e.id]--;hrs[e.id]-=(sl.e-sl.s)/60;};
+    const score=(e,dk,sl)=>{
+      const cur=(np[dk]||{})[e.id]||[];
+      let s=hrs[e.id]/Math.max(1,CB[e.id].cible)-CB[e.id].prio;
+      if(mainP(e)!==sl.poste)s+=.15;
+      if(cur.length)s+=(cur.some(x=>x.poste===sl.poste)?-.08:.05)-.3;
+      return s+rnd()*.12;
+    };
+    const ordre=all.map(x=>({...x,k:x.nq+rnd()*1.5-(x.sl.e-x.sl.s)/600})).sort((x,y)=>x.k-y.k);
+    const vides=[];
+    ordre.forEach(({dk,sl})=>{
+      const c=emps.filter(e=>ok(e,dk,sl)).sort((x,y)=>score(x,dk,sl)-score(y,dk,sl))[0];
+      if(c)put(c,dk,sl);else vides.push({dk,sl});
+    });
+    // Réparation : libérer un équipier en donnant un de ses créneaux à quelqu'un d'autre
+    const reste=[];
+    vides.forEach(({dk,sl})=>{
+      let fait=false;
+      for(const e of emps){
+        if(fait)break;
+        if(!qual(e,dk,sl))continue;
+        const cur=((np[dk]||{})[e.id]||[]).slice();
+        for(const x of cur){
+          del(e,dk,x);
+          if(ok(e,dk,sl)){
+            const r=emps.find(f=>f.id!==e.id&&ok(f,dk,x));
+            if(r){put(e,dk,sl);put(r,dk,x);fait=true;break;}
+          }
+          put(e,dk,x);
+        }
+      }
+      if(!fait)reste.push({dk,sl});
+    });
+    let ecart=0;emps.forEach(e=>{const d=hrs[e.id]-CB[e.id].cible;ecart+=d>0?d*d*.5:d*d*.05;});
+    return{np,vides:reste,hrs,nbj,cout:reste.length*1000+ecart};
+  }
+  let seed=12345;const rnd=()=>{seed=(seed*16807)%2147483647;return(seed-1)/2147483646;};
+  do{const r=essai(rnd);iter++;if(!best||r.cout<best.cout)best=r;}while(Date.now()-t0<budgetMs&&best.vides.length+1>0&&iter<400);
+  best.iter=iter;best.emps=emps;
+  return best;
+}
+
+// ── Lancer l'agent sur la semaine affichée ──
+function agProposer(mode){
+  const dks=days().map(iso);
+  if(!S.emps.length){alert('Aucun équipier actif : ajoutez l\'équipe d\'abord'+(typeof TEST_MODE!=='undefined'&&TEST_MODE?' (ou chargez l\'équipe de simulation).':'.'));return;}
+  const cree=agCreerTrames(false);
+  const dejaPlanifie=dks.some(dk=>Object.values(S.plan[dk]||{}).some(l=>l&&l.length));
+  if(mode==='zero'&&dejaPlanifie&&!confirm('Repartir de zéro efface tous les créneaux de la semaine affichée, puis l\'agent refait tout le planning.\n\nContinuer ?'))return;
+  const jours={},slotsByDay={},base={};
+  dks.forEach(dk=>{
+    const J=agJour(dk);jours[dk]=J;
+    let sl=agSlotsJour(dk,J);
+    base[dk]={};
+    if(mode!=='zero'){
+      // on garde les créneaux déjà posés : les créneaux identiques de la trame sont considérés comme tenus
+      S.emps.forEach(e=>{const l=shifts(dk,e.id);if(l.length)base[dk][e.id]=l.map(x=>({...x}));});
+      const pris=[];S.emps.forEach(e=>shifts(dk,e.id).forEach(x=>pris.push(x)));
+      sl=sl.filter(s=>{const i=pris.findIndex(x=>x.s===s.s&&x.e===s.e&&(x.poste||'')===s.poste);if(i>=0){pris.splice(i,1);return false;}return true;});
+    }
+    slotsByDay[dk]=sl.map(s=>({...s,id:uid()}));
+  });
+  const btn=document.getElementById('ag-go');if(btn){btn.disabled=true;btn.textContent='🤖 L\'agent réfléchit…';}
+  setTimeout(()=>{
+    const R=agMoteur(slotsByDay,base,2500);
+    dks.forEach(dk=>{
+      S.plan[dk]={};
+      Object.entries(R.np[dk]||{}).forEach(([eid,l])=>{if(l&&l.length)S.plan[dk][eid]=l;});
+      S.open[dk]=R.vides.filter(v=>v.dk===dk).map(v=>({id:uid(),poste:v.sl.poste,s:v.sl.s,e:v.sl.e}));
+    });
+    const parJour=dks.map(dk=>{
+      const J=jours[dk],h=Object.values(S.plan[dk]).reduce((s,l)=>s+l.reduce((ss,x)=>ss+x.e-x.s,0),0)/60;
+      const ca=+(S.fc[dk]||{}).ca||0;
+      return{dk,cov:J.cov,met:J.met,nm:J.nm,ns:J.ns,ferme:!!J.ferme,jeu:J.jeu,h,ca,vides:S.open[dk].length,demande:slotsByDay[dk].length+(mode!=='zero'?0:0)};
+    });
+    const parEmp=R.emps.map(e=>{
+      const hs=dks.reduce((s,dk)=>s+shifts(dk,e.id).reduce((ss,x)=>ss+x.e-x.s,0),0)/60;
+      const nj=dks.filter(dk=>shifts(dk,e.id).length).length;
+      const cp=dks.filter(dk=>{const l=shifts(dk,e.id).slice().sort((x,y)=>x.s-y.s);return l.some((x,i)=>i&&x.s>l[i-1].e);}).length;
+      const warns=dks.reduce((n,dk)=>n+(shifts(dk,e.id).length?legalCheck(e.id,dk,shifts(dk,e.id)).warns.length:0),0);
+      const c=agAnnualise(e)?agCompteur(e,dks[0]):null;
+      return{id:e.id,nom:(e.prenom+' '+e.nom).trim(),heures:e.heures,hs,nj,cp,warns,annu:c&&c.dansSaison?{obj:c.obj,fait:c.avant+c.semaine,rythme:c.rythme}:null};
+    });
+    const raisons=R.vides.map(v=>{
+      const q=R.emps.filter(e=>(e.postes||[]).includes(v.sl.poste));
+      const dispo=q.filter(e=>!absOn(e.id,v.dk)&&inContract(e,v.dk)&&isAvail(e,v.dk,v.sl.s,v.sl.e));
+      return{dk:v.dk,poste:v.sl.poste,s:v.sl.s,e:v.sl.e,pourquoi:!q.length?'personne ne tient ce poste':!dispo.length?'personne de disponible':'les qualifiés ont atteint leurs heures ou une règle bloque'};
+    });
+    const prodKO=dks.map(dk=>jours[dk]).filter(J=>J.ko).map(J=>({dk:J.dk,prod:Math.round(J.prodJ)}));
+    const baisses=dks.map(dk=>jours[dk]).filter(J=>J.baisseM||J.baisseS).length;
+    S.agRapport={le:new Date().toISOString(),semaine:iso(MON),mode,iter:R.iter,trames:cree,parJour,parEmp,raisons,prodKO,baisses,prodMin:AG().prodMin,ht:true};
+    autoSave();
+    renderAgent();
+    const el=document.getElementById('ag-rapport');if(el)el.scrollIntoView({behavior:'smooth'});
+  },30);
+}
+
+// ── Équipe de simulation (copie de test uniquement) ──
+// ── Effectifs par mois : besoin en heures, heures des CDI (annualisées), conseil de CDD ──
+function agEffectifs(y){
+  const a=AG(),PL=Math.min(+a.annu.plafond||44,LG('lgMaxSem')),H=35,nC=+a.nbCdi||0;
+  const mois=[3,4,5,6,7,8,9,10,11,12,1,2].map(m=>{
+    const p=a.periodes[m],nbJ=new Date(y,m,0).getDate(),sem=nbJ/7;
+    let besoin=0,ouverts=0,jx=0;
+    for(let d=1;d<=nbJ;d++){
+      const dk=`${y}-${p2(m)}-${p2(d)}`,J=agJour(dk,{cov:+p.couv||0});
+      if(!J.ferme){ouverts++;besoin+=J.HM+J.HS;if((a.extraJours||[]).includes(new Date(dk+'T12:00').getDay()||7))jx++;}
+    }
+    const extraH=(+p.extra||0)*jx*(+a.extraH||9);
+    return{m,p,sem,ouverts,besoin,extraH,ouvert:ouverts>0};
+  });
+  // Heures des CDI : objectif de saison réparti — d'abord ce que demandent les mois creux, le reste rattrapé dans les mois chargés jusqu'au plafond
+  const saison=mois.filter(x=>x.ouvert);
+  const objectif=nC*H*saison.reduce((s,x)=>s+x.sem,0);
+  saison.forEach(x=>{x.cdiMax=nC*PL*x.sem;x.cdi=Math.min(Math.max(0,x.besoin-x.extraH),nC*H*x.sem);});
+  let reste=objectif-saison.reduce((s,x)=>s+x.cdi,0);
+  saison.slice().sort((u,v)=>(v.besoin/v.sem)-(u.besoin/u.sem)).forEach(x=>{
+    if(reste<=0)return;const place=Math.min(x.cdiMax,Math.max(0,x.besoin-x.extraH))-x.cdi;
+    const add=Math.max(0,Math.min(place,reste));x.cdi+=add;reste-=add;
+  });
+  mois.forEach(x=>{
+    if(!x.ouvert){Object.assign(x,{cdi:0,cddH:0,conseil:0,manque:0});return;}
+    const cddCap=(+x.p.cdd||0)*H*x.sem;              // heures payées des CDD choisis (35 h/sem)
+    const aCouvrir=Math.max(0,x.besoin-x.extraH-x.cdi);
+    x.conseil=Math.ceil(aCouvrir/(H*x.sem)-0.05);
+    x.cddH=Math.min(cddCap,aCouvrir);
+    x.manque=aCouvrir-cddCap;                       // > 0 : il manque des heures ; < 0 : CDD en trop
+    x.cddPayees=(+x.p.cdd||0)*H*x.sem;
+  });
+  const cdiNonFaites=Math.max(0,reste);
+  return{mois,objectif,cdiNonFaites,nC,PL};
+}
+function agSetEff(m,champ,v){const a=AG();a.periodes[m]={...a.periodes[m],[champ]:Math.max(0,Math.round(+v||0))};S.par.agent=a;autoSave();renderAgent();}
+function agAppliquerConseils(){
+  const a=AG(),E=agEffectifs(MON.getFullYear());
+  E.mois.forEach(x=>{if(x.ouvert)a.periodes[x.m]={...a.periodes[x.m],cdd:Math.max(0,x.conseil)};});
+  S.par.agent=a;autoSave();renderAgent();
+}
+function agEffectifsHtml(){
+  const a=AG(),y=MON.getFullYear(),E=agEffectifs(y),hs=v=>fNum(Math.round(v));
+  const tm=+S.par.ticketMoyen||25, euro=v=>Math.round(v).toLocaleString('fr-FR')+' €';
+  const caSaison=E.mois.filter(x=>x.ouvert).reduce((s,x)=>s+(+x.p.couv||0)*x.ouverts*tm,0);
+  const couvSaison=E.mois.filter(x=>x.ouvert).reduce((s,x)=>s+(+x.p.couv||0)*x.ouverts,0);
+  const rows=E.mois.filter(x=>x.ouvert).map(x=>{
+    const ps=x.sem,man=x.manque/ps;
+    const etat=Math.abs(man)<4?`<span style="color:var(--green);font-weight:700">✔ équilibré</span>`:man>0?`<span style="color:var(--red);font-weight:700">manque ${hs(man)} h/sem</span>`:`<span style="color:var(--orange);font-weight:700">${hs(-man)} h/sem de CDD en trop</span>`;
+    const inp=(id,v,ch,w)=>`<input class="fc-inp" id="${id}" type="number" min="0" value="${v}" style="width:${w||52}px" onchange="agSetEff(${x.m},'${ch}',this.value)">`;
+    return`<tr><td style="text-align:left"><b>${AG_MOIS[x.m]}</b><div style="font-size:10px;color:${x.p.jeu==='avant'?'var(--violet)':'var(--gold)'}">${AG_JEU_L[x.p.jeu]} · ${x.ouverts} j ouverts</div></td>
+      <td>${inp('ag-ecv-'+x.m,x.p.couv||0,'couv',60)}</td>
+      <td style="font-weight:700;color:var(--green)">${euro((+x.p.couv||0)*x.ouverts*tm)}<div style="font-size:10px;color:var(--muted);font-weight:400">${fNum((+x.p.couv||0)*x.ouverts)} couv.</div></td>
+      <td>${hs(x.besoin/ps)} h</td>
+      <td>${E.nC} CDI<br><small style="color:var(--muted)">${hs(x.cdi/ps/Math.max(1,E.nC))} h/sem chacun</small></td>
+      <td>${inp('ag-eex-'+x.m,x.p.extra||0,'extra')}<br><small style="color:var(--muted)">${x.extraH?hs(x.extraH/ps)+' h/sem':''}</small></td>
+      <td>${inp('ag-ecd-'+x.m,x.p.cdd||0,'cdd')}</td>
+      <td style="font-weight:700;color:${x.conseil!==(+x.p.cdd||0)?'var(--gold)':'var(--text)'}">${x.conseil}</td>
+      <td>${etat}</td></tr>`;}).join('');
+  return`<div class="card" style="padding:10px 12px;margin-bottom:10px">
+    <div style="font-size:13px;font-weight:800;color:var(--text)">👥 Effectifs par mois</div>
+    <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0 8px">
+      <label style="font-size:12px;color:var(--text-2)">Ticket moyen&nbsp;<input class="fc-inp" id="ag-tm" type="number" min="0" step="0.5" value="${tm}" style="width:66px" onchange="S.par.ticketMoyen=Math.max(0,+this.value||0);autoSave();renderAgent()"> €</label>
+    </div>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:8px">Toi + ${E.nC} CDI annualisés tous les mois d'ouverture, puis les extras et CDD que tu choisis. L'agent calcule les heures demandées par les trames (avec la règle de productivité), donne aux CDI leurs heures de saison (rattrapées dans les mois chargés, ${E.PL} h/sem au plus), et conseille le nombre de CDD pour le reste.</div>
+    <div style="overflow-x:auto"><table class="ag-tab" style="width:100%;border-collapse:collapse;font-size:12px;text-align:center;min-width:680px">
+      <thead><tr style="color:var(--text-2);font-size:11px"><th style="text-align:left">Mois ${y}</th><th>Couverts / jour</th><th>CA du mois</th><th>Besoin / sem</th><th>CDI</th><th>Extras<br><small>(${(a.extraJours||[]).map(j=>AG_JS[j].toLowerCase()).join(', ')})</small></th><th>CDD choisis</th><th>CDD conseillés</th><th>Résultat</th></tr></thead>
+      <tbody>${rows}</tbody>
+      <tfoot><tr style="border-top:2px solid var(--blue-bg);font-weight:800;color:var(--text)"><td style="text-align:left">Total année</td><td></td><td style="color:var(--green)">${euro(caSaison)}<div style="font-size:10px;color:var(--muted);font-weight:400">${fNum(couvSaison)} couv.</div></td><td colspan="6"></td></tr></tfoot></table></div>
+    <div style="font-size:12px;margin-top:8px;color:${E.cdiNonFaites>1?'var(--red)':'var(--green)'}">${E.cdiNonFaites>1?`⛔ ${hs(E.cdiNonFaites)} h de CDI ne pourront pas être placées sur la saison (soit ${hs(E.cdiNonFaites/Math.max(1,E.nC))} h par CDI, payées sans être travaillées) : il y a plus d'heures de CDI que de besoin, même en les rattrapant l'été.`:`✔ Les ${hs(E.objectif)} h de saison des ${E.nC} CDI trouvent toutes leur place.`}</div>
+    <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">
+      <button class="btn-sec" onclick="agAppliquerConseils()">✨ Appliquer les CDD conseillés</button>
+      <button class="btn-pri" onclick="exportPrevisionnel()">📊 Exporter le prévisionnel (Excel)</button>
+      ${typeof TEST_MODE!=='undefined'&&TEST_MODE?'<button class="btn-sec" onclick="agSimEquipePeriodes()">👥 Créer l\'équipe de simulation</button><button class="btn-sec" onclick="agSimPrevisionnel()">📅 Générer le prévisionnel saison</button>':''}
+    </div>
+    <div style="font-size:11px;color:var(--muted);margin-top:6px">Calcul sur une météo « beau » et les couverts moyens du mois. Extras : ${a.extraH} h par jour de présence. CDD : ${35} h par semaine (jusqu'à ${35+(+a.depasse||0)} h). CA du mois = couverts/jour × jours ouverts × ticket moyen (${tm} €). Le planning de chaque semaine, lui, utilise les vrais couverts et la vraie météo.</div>
+  </div>`;
+}
+// Export du prévisionnel au format Excel (4 feuilles, CA piloté par l'appli)
+function exportPrevisionnel(){
+  if(typeof XLSX==='undefined'){alert('Besoin d\'une connexion internet pour générer l\'Excel (bibliothèque non chargée). Réessaie en ligne.');return;}
+  const y=MON.getFullYear(), tm=+S.par.ticketMoyen||25;
+  const E=agEffectifs(y), nbCdi=+E.nC||0;
+  const mv={}; for(let m=1;m<=12;m++)mv[m]={ouverts:0,couv:0,ca:0,cdd:0};
+  E.mois.forEach(x=>{const o=+x.ouverts||0,c=+x.p.couv||0;mv[x.m]={ouverts:o,couv:c,ca:Math.round(c*o*tm),cdd:+x.p.cdd||0};});
+  const MC=['B','C','D','E','F','G','H','I','J','K','L','M'];
+  const EUR='#,##0', PCT='0.0%';
+  const S_=v=>({t:'s',v:String(v)});
+  const N_=(v,z)=>{const c={t:'n',v:Math.round((+v||0)*1e6)/1e6};if(z)c.z=z;return c;};
+  const FV=(f,v,z)=>{const c={t:'n',f:f,v:Math.round((+v||0)*1e6)/1e6};if(z)c.z=z;return c;};
+  const sum=a=>a.reduce((s,x)=>s+(+x||0),0);
+
+  // ---- Hypothèses (valeurs calculées) ----
+  const tva=agTv()-1,matPct=0.30,caMinH=+AG().prodMin||110,cdiStart=3,primeMois=2,cddCost=2250,tonSal=4350,tonSalStart=5,loyer=2500,chargesLoc=900,loyerStart=3,autresFixe=2000,autresVar=0.05,amortAn=30000,interetsAn=11000,capitalAn=36000,treso0=20000;
+  const cdiNet=(1445+1650+1650)/3, cdiCost=(2000+2200+2200)/3, primeCost=cdiNet*primeMois/(1-0.097*0.9825);
+
+  // ---- Calcul du compte de résultat mois par mois (index 0 = janvier) ----
+  const ENER=[300,300,1300,1800,2500,4000,5000,5000,4000,1200,300,300];
+  const jours=[],caTTC=[],caHT=[],couv=[],mat=[],salCDI=[],prime=[],cdd=[],coutCDD=[],tonS=[],loy=[],autres=[],totC=[],ebe=[],amort=[],inter=[],resAv=[],capital=[],tresoM=[],tresoF=[];
+  for(let i=0;i<12;i++){const m=i+1,M=mv[m];
+    jours[i]=M.ouverts; caTTC[i]=M.ca; cdd[i]=M.cdd;
+    caHT[i]=caTTC[i]/(1+tva); couv[i]=caTTC[i]/tm; mat[i]=caHT[i]*matPct;
+    salCDI[i]=(m>=cdiStart?nbCdi*cdiCost:0); prime[i]=(m===10?nbCdi*primeCost:0);
+    coutCDD[i]=cdd[i]*cddCost; tonS[i]=(m>=tonSalStart?tonSal:0);
+    loy[i]=(m>=loyerStart?loyer+chargesLoc:0); autres[i]=autresFixe+caHT[i]*autresVar;
+    totC[i]=mat[i]+salCDI[i]+prime[i]+coutCDD[i]+tonS[i]+loy[i]+ENER[i]+autres[i];
+    ebe[i]=caHT[i]-totC[i]; amort[i]=amortAn/12; inter[i]=interetsAn/12; capital[i]=capitalAn/12;
+    resAv[i]=ebe[i]-amort[i]-inter[i]; tresoM[i]=ebe[i]-inter[i]-capital[i];
+  }
+  tresoF[0]=treso0+tresoM[0]; for(let i=1;i<12;i++)tresoF[i]=tresoF[i-1]+tresoM[i];
+  const N22=sum(resAv),N5=sum(caHT),N9=sum(salCDI),N10=sum(prime),N13=sum(coutCDD),N14=sum(tonS);
+  const N23=N22<=0?0:Math.min(N22,42500)*0.15+Math.max(0,N22-42500)*0.25, N24=N22-N23, N25=N5?(N9+N10+N13+N14)/N5:0;
+
+  // ===== Feuille Prévisionnel =====
+  const P={};
+  const MN=['Janv.','Févr.','Mars','Avril','Mai','Juin','Juil.','Août','Sept.','Oct.','Nov.','Déc.'];
+  P['A1']=S_('Poste'); MC.forEach((c,i)=>P[c+'1']=S_(MN[i])); P['N1']=S_('Total '+y);
+  P['A2']=S_('Jours ouverts (pilotés par l\'appli)'); MC.forEach((c,i)=>P[c+'2']=N_(jours[i])); P['N2']=FV('SUM(B2:M2)',sum(jours));
+  P['A3']=S_('CA moyen par jour TTC'); MC.forEach((c,i)=>P[c+'3']=FV('IF('+c+'2=0,0,'+c+'4/'+c+'2)',jours[i]?caTTC[i]/jours[i]:0,EUR));
+  P['A4']=S_('CA TTC (saisi depuis tes prévisions)'); MC.forEach((c,i)=>P[c+'4']=N_(caTTC[i],EUR)); P['N4']=FV('SUM(B4:M4)',sum(caTTC),EUR);
+  P['A5']=S_('CA HT'); MC.forEach((c,i)=>P[c+'5']=FV(c+'4/(1+\'Hypothèses\'!$B$3)',caHT[i],EUR)); P['N5']=FV('SUM(B5:M5)',N5,EUR);
+  P['A6']=S_('Couverts estimés'); MC.forEach((c,i)=>P[c+'6']=FV(c+'4/\'Hypothèses\'!$B$2',couv[i],EUR)); P['N6']=FV('SUM(B6:M6)',sum(couv),EUR);
+  P['A7']=S_('Couverts par jour'); MC.forEach((c,i)=>P[c+'7']=FV('IF('+c+'2=0,0,'+c+'6/'+c+'2)',jours[i]?couv[i]/jours[i]:0,EUR));
+  P['A8']=S_('Matière'); MC.forEach((c,i)=>P[c+'8']=FV(c+'5*\'Hypothèses\'!$B$4',mat[i],EUR)); P['N8']=FV('SUM(B8:M8)',sum(mat),EUR);
+  P['A9']=S_('Salaires CDI'); MC.forEach((c,i)=>P[c+'9']=FV('IF('+(i+1)+'>=\'Hypothèses\'!$B$7,\'Hypothèses\'!$B$6*\'Hypothèses\'!$B$9,0)',salCDI[i],EUR)); P['N9']=FV('SUM(B9:M9)',N9,EUR);
+  P['A10']=S_('Prime d\'octobre CDI'); MC.forEach((c,i)=>P[c+'10']=(i+1===10)?FV('\'Hypothèses\'!$B$6*\'Hypothèses\'!$B$11',prime[i],EUR):N_(0,EUR)); P['N10']=FV('SUM(B10:M10)',N10,EUR);
+  P['A11']=S_('CDD au maximum (pour tenir le CA HT/heure)'); MC.forEach((c,i)=>P[c+'11']=FV('MAX(0,'+c+'5/\'Hypothèses\'!$B$5-\'Hypothèses\'!$B$6*151.67)/151.67',Math.max(0,caHT[i]/caMinH-nbCdi*151.67)/151.67));
+  P['A12']=S_('CDD retenus (pilotés par l\'appli)'); MC.forEach((c,i)=>P[c+'12']=N_(cdd[i]));
+  P['A13']=S_('Coût CDD'); MC.forEach((c,i)=>P[c+'13']=FV(c+'12*\'Hypothèses\'!$B$12',coutCDD[i],EUR)); P['N13']=FV('SUM(B13:M13)',N13,EUR);
+  P['A14']=S_('Ton salaire'); MC.forEach((c,i)=>P[c+'14']=FV('IF('+(i+1)+'>=\'Hypothèses\'!$B$14,\'Hypothèses\'!$B$13,0)',tonS[i],EUR)); P['N14']=FV('SUM(B14:M14)',N14,EUR);
+  P['A15']=S_('Loyer + charges'); MC.forEach((c,i)=>P[c+'15']=FV('IF('+(i+1)+'>=\'Hypothèses\'!$B$17,\'Hypothèses\'!$B$15+\'Hypothèses\'!$B$16,0)',loy[i],EUR)); P['N15']=FV('SUM(B15:M15)',sum(loy),EUR);
+  P['A16']=S_('Énergie (à modifier)'); MC.forEach((c,i)=>P[c+'16']=N_(ENER[i],EUR)); P['N16']=FV('SUM(B16:M16)',sum(ENER),EUR);
+  P['A17']=S_('Autres charges'); MC.forEach((c,i)=>P[c+'17']=FV('\'Hypothèses\'!$B$18+'+c+'5*\'Hypothèses\'!$B$19',autres[i],EUR)); P['N17']=FV('SUM(B17:M17)',sum(autres),EUR);
+  P['A18']=S_('Total charges d\'exploitation'); MC.forEach((c,i)=>P[c+'18']=FV(c+'8+'+c+'9+'+c+'10+'+c+'13+'+c+'14+'+c+'15+'+c+'16+'+c+'17',totC[i],EUR)); P['N18']=FV('SUM(B18:M18)',sum(totC),EUR);
+  P['A19']=S_('EBE'); MC.forEach((c,i)=>P[c+'19']=FV(c+'5-'+c+'18',ebe[i],EUR)); P['N19']=FV('SUM(B19:M19)',sum(ebe),EUR);
+  P['A20']=S_('Amortissements'); MC.forEach((c,i)=>P[c+'20']=FV('\'Hypothèses\'!$B$20/12',amort[i],EUR)); P['N20']=FV('SUM(B20:M20)',sum(amort),EUR);
+  P['A21']=S_('Intérêts d\'emprunt'); MC.forEach((c,i)=>P[c+'21']=FV('\'Hypothèses\'!$B$21/12',inter[i],EUR)); P['N21']=FV('SUM(B21:M21)',sum(inter),EUR);
+  P['A22']=S_('Résultat avant impôt'); MC.forEach((c,i)=>P[c+'22']=FV(c+'19-'+c+'20-'+c+'21',resAv[i],EUR)); P['N22']=FV('SUM(B22:M22)',N22,EUR);
+  P['A23']=S_('Impôt sur les sociétés (sur l\'année)'); P['N23']=FV('IF(N22<=0,0,MIN(N22,42500)*0.15+MAX(0,N22-42500)*0.25)',N23,EUR);
+  P['A24']=S_('RÉSULTAT NET'); P['N24']=FV('N22-N23',N24,EUR);
+  P['A25']=S_('Masse salariale (% du CA HT)'); P['N25']=FV('(N9+N10+N13+N14)/N5',N25,PCT);
+  P['A27']=S_('Capital d\'emprunt remboursé'); MC.forEach((c,i)=>P[c+'27']=FV('\'Hypothèses\'!$B$22/12',capital[i],EUR)); P['N27']=FV('SUM(B27:M27)',sum(capital),EUR);
+  P['A28']=S_('Trésorerie du mois (avant TVA et IS)'); MC.forEach((c,i)=>P[c+'28']=FV(c+'19-'+c+'21-'+c+'27',tresoM[i],EUR)); P['N28']=FV('SUM(B28:M28)',sum(tresoM),EUR);
+  P['A29']=S_('Trésorerie en fin de mois'); P['B29']=FV('\'Hypothèses\'!$B$23+B28',tresoF[0],EUR);
+  for(let i=1;i<12;i++)P[MC[i]+'29']=FV(MC[i-1]+'29+'+MC[i]+'28',tresoF[i],EUR); P['N29']=FV('M29',tresoF[11],EUR);
+  P['!ref']='A1:N29'; P['!cols']=[{wch:40}].concat(MC.map(()=>({wch:11}))).concat([{wch:13}]);
+
+  // ===== Feuille Hypothèses =====
+  const H={};
+  H['A1']=S_('Hypothèse');H['B1']=S_('Valeur');H['C1']=S_('Explication');
+  H['A2']=S_('Ticket moyen TTC (€)');H['B2']=N_(tm,EUR);H['C2']=S_('Piloté par l\'appli · sert à estimer les couverts');
+  H['A3']=S_('TVA moyenne');H['B3']=N_(tva,PCT);H['C3']=S_('Pilotée par l\'appli · CA HT = CA TTC ÷ (1 + TVA)');
+  H['A4']=S_('Coût matière (% du CA HT)');H['B4']=N_(0.30,PCT);H['C4']=S_('Ta cible');
+  H['A5']=S_('CA HT minimum par équipier et par heure (€)');H['B5']=N_(caMinH);H['C5']=S_('Piloté par l\'appli · sert au nombre maximum de CDD');
+  H['A6']=S_('Nombre de CDI');H['B6']=N_(nbCdi);H['C6']=S_('Piloté par l\'appli (hors toi)');
+  H['A7']=S_('CDI payés à partir du mois n°');H['B7']=N_(3);H['C7']=S_('3 = mars, 4 = avril');
+  H['A8']=S_('Salaire net d\'un CDI par mois (€)');H['B8']=FV('(B27+B29+B31)/3',cdiNet,EUR);H['C8']=S_('Moyenne des 3 CDI (détail en bas)');
+  H['A9']=S_('Coût employeur d\'un CDI par mois (€)');H['B9']=FV('(B28+B30+B32)/3',cdiCost,EUR);H['C9']=S_('Moyenne des 3 CDI (détail en bas)');
+  H['A10']=S_('Prime d\'octobre (en mois de salaire net)');H['B10']=N_(2);H['C10']=S_('Versée si les résultats sont là');
+  H['A11']=S_('Coût de la prime par CDI (€)');H['B11']=FV('B8*B10/(1-0.097*0.9825)',primeCost,EUR);H['C11']=S_('Intéressement : CSG-CRDS salarié seulement');
+  H['A12']=S_('Coût employeur d\'un CDD temps plein par mois (€)');H['B12']=N_(2250);H['C12']=S_('SMIC + charges + 10 % CP');
+  H['A13']=S_('Ton salaire, coût par mois (€)');H['B13']=N_(4350);
+  H['A14']=S_('Ton salaire à partir du mois n°');H['B14']=N_(5);H['C14']=S_('Mai, après l\'arrêt des audits BK');
+  H['A15']=S_('Loyer HT par mois (€)');H['B15']=N_(loyer);H['C15']=S_('Maximum prévu, à ajuster selon le bail signé');
+  H['A16']=S_('Charges locatives HT par mois (€)');H['B16']=N_(chargesLoc);
+  H['A17']=S_('Loyer payé à partir du mois n°');H['B17']=N_(loyerStart);H['C17']=S_('3 = mars (1er loyer prévu en mars 2027)');
+  H['A18']=S_('Autres charges fixes par mois (€)');H['B18']=N_(2000);H['C18']=S_('Compta, assurances, logiciels, banque');
+  H['A19']=S_('Autres charges variables (% du CA HT)');H['B19']=N_(0.05,PCT);H['C19']=S_('Frais CB, consommables, pub');
+  H['A20']=S_('Amortissements par an (€)');H['B20']=N_(30000);H['C20']=S_('Budget total 251 797 € HT · à confirmer avec Exco');
+  H['A21']=S_('Intérêts d\'emprunt par an (€)');H['B21']=N_(11000);H['C21']=S_('1re année');
+  H['A22']=S_('Capital d\'emprunt remboursé par an (€)');H['B22']=N_(36000);H['C22']=S_('Sort de la trésorerie, pas du résultat');
+  H['A23']=S_('Trésorerie au 1er janvier (€)');H['B23']=N_(20000);H['C23']=S_('Fonds de roulement');
+  H['A26']=S_('DÉTAIL DES 3 CDI');
+  H['A27']=S_('Équipier CDI : salaire net par mois (€)');H['B27']=N_(1445);H['C27']=S_('35 h au SMIC');
+  H['A28']=S_('Équipier CDI : coût employeur par mois (€)');H['B28']=N_(2000);H['C28']=S_('Réduction générale au max');
+  H['A29']=S_('Ta femme : salaire net par mois (€)');H['B29']=N_(1650);H['C29']=S_('39 h, dont 4 h sup +10 %');
+  H['A30']=S_('Ta femme : coût employeur par mois (€)');H['B30']=N_(2200);H['C30']=S_('À confirmer avec Exco');
+  H['A31']=S_('Ton fils : salaire net par mois (€)');H['B31']=N_(1650);H['C31']=S_('39 h, dont 4 h sup +10 %');
+  H['A32']=S_('Ton fils : coût employeur par mois (€)');H['B32']=N_(2200);H['C32']=S_('À confirmer avec Exco');
+  H['!ref']='A1:C32'; H['!cols']=[{wch:46},{wch:12},{wch:42}];
+
+  // ===== Feuille Capacité =====
+  const CAP={};
+  CAP['A1']=S_('Places en salle');CAP['B1']=N_(86);
+  CAP['A2']=S_('Places en terrasse');CAP['B2']=N_(124);
+  CAP['A3']=S_('Ticket moyen TTC (onglet Hypothèses)');CAP['B3']=FV('\'Hypothèses\'!B2',tm,EUR);
+  CAP['A5']=S_('Calcul du CA par mois (cases à modifier)');
+  CAP['A6']=S_('Mois');CAP['B6']=S_('Jours ouverts');CAP['C6']=S_('Terrasse utilisée');CAP['D6']=S_('Places utilisables');CAP['E6']=S_('Rotations midi');CAP['F6']=S_('Rotations soir');CAP['G6']=S_('Remplissage');CAP['H6']=S_('Couverts par jour');CAP['I6']=S_('CA par jour TTC');CAP['J6']=S_('CA du mois TTC');
+  const capRef={};
+  [[7,'D',3,0.2,1,1.5,0.3,'Mars'],[8,'E',4,0.4,1,1.5,0.3,'Avril'],[9,'F',5,0.7,1.5,1.5,0.25,'Mai'],[10,'G',6,1,1.5,2,0.35,'Juin'],[11,'H',7,1,1.5,2,0.65,'Juillet'],[12,'I',8,1,1.5,2,0.65,'Août'],[13,'J',9,1,1.5,2,0.35,'Septembre'],[14,'K',10,0.3,1,1.5,0.3,'Octobre']].forEach(a=>{
+    const r=a[0],pc=a[1],mo=a[2],ter=a[3],rm=a[4],rs=a[5],rem=a[6],lab=a[7];
+    const jr=mv[mo].ouverts, places=86+124*ter, couvJ=Math.round(places*(rm+rs)*rem), caJ=couvJ*tm, caM=jr*caJ;
+    capRef[r]={ter,rm,rs};
+    CAP['A'+r]=S_(lab);CAP['B'+r]=FV('\'Prévisionnel\'!'+pc+'2',jr);CAP['C'+r]=N_(ter,PCT);CAP['D'+r]=FV('$B$1+$B$2*C'+r,places);CAP['E'+r]=N_(rm);CAP['F'+r]=N_(rs);CAP['G'+r]=N_(rem,PCT);CAP['H'+r]=FV('ROUND(D'+r+'*(E'+r+'+F'+r+')*G'+r+',0)',couvJ);CAP['I'+r]=FV('H'+r+'*$B$3',caJ,EUR);CAP['J'+r]=FV('B'+r+'*I'+r,caM,EUR);
+  });
+  const capJours=[7,8,9,10,11,12,13,14].map(r=>(+CAP['B'+r].v||0));
+  const capCouv=[7,8,9,10,11,12,13,14].map(r=>(+CAP['H'+r].v||0));
+  const capCaM=[7,8,9,10,11,12,13,14].map(r=>(+CAP['J'+r].v||0));
+  CAP['A15']=S_('Total saison');CAP['B15']=FV('SUM(B7:B14)',sum(capJours));CAP['H15']=FV('SUMPRODUCT(B7:B14,H7:H14)',capJours.reduce((s,j,k)=>s+j*capCouv[k],0));CAP['J15']=FV('SUM(J7:J14)',sum(capCaM),EUR);
+  CAP['!ref']='A1:J15'; CAP['!cols']=[{wch:26},{wch:13},{wch:16},{wch:17},{wch:13},{wch:12},{wch:12},{wch:16},{wch:15},{wch:16}];
+
+  // ===== Feuille Estimation (repère / cross-check) =====
+  const EST={};
+  EST['A1']=S_('Couverts touristes par jour en août (référence)');EST['B1']=N_(600);EST['C1']=S_('480 prudent · 650 ambitieux');EST['E1']=S_('Part des couverts qui prennent des moules');EST['F1']=N_(0.8,PCT);
+  EST['A2']=S_('Ticket moyen TTC (onglet Hypothèses)');EST['B2']=FV('\'Hypothèses\'!B2',tm,EUR);EST['E2']=S_('Kg de moules par mangeur');EST['F2']=N_(1.5);
+  EST['A3']=S_('Couverts en plus par soir de concert');EST['B3']=N_(150);EST['C3']=S_('Limité aux places libres restantes');
+  EST['A4']=S_('Rotation en plus le soir grâce à l\'appli de commande');EST['B4']=N_(0.3);EST['C4']=S_('Pas d\'attente pour commander/payer');
+  EST['A5']=S_('Remplissage maximum réaliste');EST['B5']=N_(0.85,PCT);EST['C5']=S_('Tables de 4 occupées à 2 ou 3');
+  EST['A7']=S_('Estimation du CA par mois (cases à modifier)');
+  EST['A8']=S_('Mois');EST['B8']=S_('Jours ouverts');EST['C8']=S_('Fréquentation station');EST['D8']=S_('Météo');EST['E8']=S_('Couverts touristes / jour');EST['F8']=S_('Couverts locaux / jour');EST['G8']=S_('Concerts');EST['H8']=S_('Couverts demandés / jour');EST['I8']=S_('Capacité max / jour');EST['J8']=S_('Couverts retenus / jour');EST['K8']=S_('CA du mois TTC');EST['L8']=S_('Moules / jour (kg)');EST['M8']=S_('Moules du mois (kg)');
+  const estK=[];
+  [[9,'D',3,0.1,0.7,50,0,7,'Mars'],[10,'E',4,0.2,0.8,45,0,8,'Avril'],[11,'F',5,0.25,0.9,30,0,9,'Mai'],[12,'G',6,0.47,1,30,0,10,'Juin'],[13,'H',7,0.8,1,20,2,11,'Juillet'],[14,'I',8,1,1,20,4,12,'Août'],[15,'J',9,0.45,0.95,30,0,13,'Septembre'],[16,'K',10,0.15,0.8,45,0,14,'Octobre']].forEach(a=>{
+    const r=a[0],pc=a[1],mo=a[2],freq=a[3],met=a[4],loc=a[5],conc=a[6],cr=a[7],lab=a[8];
+    const jr=mv[mo].ouverts, cf=capRef[cr];
+    const tour=Math.round(600*freq*met), dem=tour+loc;
+    const capMax=Math.round((86+124*cf.ter)*(cf.rm+cf.rs+0.3)*0.85);
+    const ret=Math.min(dem,capMax);
+    const K=(jr*ret+conc*Math.min(150,Math.max(0,capMax-ret)))*tm;
+    const L=Math.round(ret*0.8*1.5), Mo=Math.round(K/tm*0.8*1.5);
+    estK[r]={K,conc,jr,Mo};
+    EST['A'+r]=S_(lab);EST['B'+r]=FV('\'Prévisionnel\'!'+pc+'2',jr);EST['C'+r]=N_(freq,PCT);EST['D'+r]=N_(met,PCT);EST['E'+r]=FV('ROUND($B$1*C'+r+'*D'+r+',0)',tour);EST['F'+r]=N_(loc);EST['G'+r]=N_(conc);EST['H'+r]=FV('E'+r+'+F'+r,dem);EST['I'+r]=FV('ROUND((\'Capacité\'!$B$1+\'Capacité\'!$B$2*\'Capacité\'!C'+cr+')*(\'Capacité\'!E'+cr+'+\'Capacité\'!F'+cr+'+$B$4)*$B$5,0)',capMax);EST['J'+r]=FV('MIN(H'+r+',I'+r+')',ret);EST['K'+r]=FV('(B'+r+'*J'+r+'+G'+r+'*MIN($B$3,MAX(0,I'+r+'-J'+r+')))*$B$2',K,EUR);EST['L'+r]=FV('ROUND(J'+r+'*$F$1*$F$2,0)',L);EST['M'+r]=FV('ROUND(K'+r+'/$B$2*$F$1*$F$2,0)',Mo);
+  });
+  const estRows=[9,10,11,12,13,14,15,16];
+  const sK=estRows.reduce((s,r)=>s+estK[r].K,0), sJ=estRows.reduce((s,r)=>s+estK[r].jr,0), sG=estRows.reduce((s,r)=>s+estK[r].conc,0), sM=estRows.reduce((s,r)=>s+estK[r].Mo,0);
+  EST['A17']=S_('Total saison');EST['B17']=FV('SUM(B9:B16)',sJ);EST['G17']=FV('SUM(G9:G16)',sG);EST['J17']=FV('K17/$B$2',sK/tm);EST['K17']=FV('SUM(K9:K16)',sK,EUR);EST['M17']=FV('SUM(M9:M16)',sM);
+  EST['A19']=S_('REPÈRES');
+  EST['A20']=S_('Le Rocalamar (Saint-Pierre-la-Mer)');EST['B20']=N_(1400000);EST['C20']=S_('CA annuel, 110 places → ≈ 12 700 €/place');
+  EST['A21']=S_('Côté Sud');EST['B21']=N_(1400000);EST['C21']=S_('CA annuel, 90 places → ≈ 15 600 €/place');
+  EST['A22']=S_('Le Bisou (voisin), mi-juin à mi-sept.');EST['B22']=N_(350000);EST['C22']=S_('≈ 3 800 €/jour sur ≈ 92 jours');
+  EST['A23']=S_('Grand Narbonne (zone de chalandise)');EST['B23']=N_(136925);EST['C23']=S_('Habitants');
+  EST['A24']=S_('Occupation littoral : juin/juil./août');EST['C24']=S_('≈ 41 % / 70 % / 87 % (CRTL Occitanie 2025)');
+  EST['A25']=S_('Moule & Smile : CA estimé');EST['B25']=FV('K17',sK,EUR);EST['C25']=S_('Avec le repère d\'août en B1');
+  EST['A26']=S_('Moule & Smile : CA par place assise');EST['B26']=FV('K17/(\'Capacité\'!B1+\'Capacité\'!B2)',sK/210,EUR);EST['C26']=S_('À comparer Rocalamar / Côté Sud');
+  EST['!ref']='A1:M26'; EST['!cols']=[{wch:40},{wch:12},{wch:36}].concat('DEFGHIJKLM'.split('').map(()=>({wch:12})));
+
+  const wb=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb,P,'Prévisionnel');
+  XLSX.utils.book_append_sheet(wb,H,'Hypothèses');
+  XLSX.utils.book_append_sheet(wb,CAP,'Capacité');
+  XLSX.utils.book_append_sheet(wb,EST,'Estimation');
+  wb.Workbook={CalcPr:{fullCalcOnLoad:true}};
+  XLSX.writeFile(wb,'Previsionnel_Moule_Smile_'+y+'.xlsx');
+}
+// Équipe de simulation construite d'après le tableau des effectifs
+function agSimEquipePeriodes(){
+  const a=AG(),y=MON.getFullYear(),M=[3,4,5,6,7,8,9,10];
+  const cdiMix=[['Moule','Frite','Salle','Plonge'],['Frite','Moule','Bar','Plonge'],['Salle','Bar','Moule','Plonge'],['Bar','Salle','Frite','Plonge']];
+  const mix=[['Moule','Frite','Plonge'],['Frite','Moule','Plonge'],['Salle','Bar','Plonge'],['Bar','Salle'],['Salle','Plonge','Frite'],['Moule','Salle','Plonge']];
+  const L=[];let n=0;
+  const tousPostes=()=>getPostes().map(p=>p.id); // les salariés sont formés à tous les postes
+  for(let i=0;i<(+a.nbCdi||0);i++)L.push({id:'sim_'+(++n),prenom:'Employé',nom:String(n),postes:tousPostes(),heures:35,type:'CDI',debut:null,fin:null});
+  const range=(k,ch)=>{const ms=Object.keys(a.periodes).map(Number).filter(m=>a.periodes[m].jeu!=='ferme'&&(+a.periodes[m][ch]||0)>=k);if(!ms.length)return null;return[Math.min(...ms),Math.max(...ms)];};
+  const maxC=Math.max(0,...Object.values(a.periodes).map(p=>+p.cdd||0)),maxE=Math.max(0,...Object.values(a.periodes).map(p=>+p.extra||0));
+  for(let k=1;k<=maxC;k++){const r=range(k,'cdd');if(!r)continue;L.push({id:'sim_'+(++n),prenom:'Employé',nom:String(n),postes:tousPostes(),heures:35,type:'CDD',debut:`${y}-${p2(r[0])}-01`,fin:iso(new Date(y,r[1],0))});}
+  for(let k=1;k<=maxE;k++){const r=range(k,'extra');if(!r)continue;const dh={};DISPO_JOURS.forEach((j,i)=>{dh[j.k]=(a.extraJours||[]).includes(i+1)?[{s:0,e:1440}]:[];});
+    L.push({id:'sim_'+(++n),prenom:'Extra',nom:String(k),postes:tousPostes(),heures:(a.extraJours||[]).length*(+a.extraH||9),type:'CDD',debut:`${y}-${p2(r[0])}-01`,fin:iso(new Date(y,r[1],0)),dispoH:dh});}
+  S.simEmps=L;rebuildEmps();autoSave();renderAgent();
+}
+// Génère un prévisionnel de simulation sur toute l'année (copie de test) depuis les couverts du tableau × ticket moyen
+function agSimPrevisionnel(){
+  const a=AG(),y=MON.getFullYear(),tm=+S.par.ticketMoyen||25;
+  if(!confirm(`Générer le prévisionnel de simulation sur ${y} ?\n\nChaque jour ouvert prend : couverts du mois × ticket moyen (${tm} €). Ça remplace le prévisionnel actuel de cette copie de test (le vrai planning n'est pas touché).`))return;
+  let nb=0;
+  for(let m=1;m<=12;m++){const p=a.periodes[m];if(!p||p.jeu==='ferme')continue;const couv=+p.couv||0;if(!couv)continue;
+    const nd=new Date(y,m,0).getDate();
+    for(let d=1;d<=nd;d++){const dt=new Date(y,m-1,d),jn=dt.getDay()||7;if(!(p.jours||[]).includes(jn))continue;
+      S.fc[iso(dt)]={ca:Math.round(couv*tm),ticketMoyen:tm,source:'sim'};nb++;}
+  }
+  autoSave();renderAgent();
+  alert(`📅 Prévisionnel de simulation généré : ${nb} jour(s) remplis sur ${y}.\n\nLe planning tourne maintenant sur ces chiffres (couverts du tableau × ticket moyen). Va dans l'onglet Planning et ⚡ Générer pour voir.`);
+}
+function agSimCharger(n){
+  const mix=[['Moule','Frite','Plonge'],['Frite','Moule','Plonge'],['Salle','Bar','Plonge'],['Bar','Salle'],['Salle','Plonge','Frite'],['Moule','Salle','Plonge']];
+  // 1 à 4 : CDI annualisés · 5 : CDD de mai à septembre (l'extra de mai) · 6 et plus : CDD de juin à septembre
+  const y=MON.getFullYear();
+  S.simEmps=Array.from({length:n},(_,i)=>({id:'sim_'+(i+1),prenom:'Employé',nom:String(i+1),postes:getPostes().map(p=>p.id),heures:35,
+    type:i<4?'CDI':'CDD',debut:i<4?null:(i===4?y+'-05-01':y+'-06-01'),fin:i<4?null:y+'-09-30'}));
+  rebuildEmps();autoSave();renderAgent();
+}
+function agSimRetirer(){
+  if(!confirm('Retirer l\'équipe de simulation et ses créneaux ?'))return;
+  Object.keys(S.plan).forEach(dk=>{Object.keys(S.plan[dk]).forEach(id=>{if(id.startsWith('sim_'))delete S.plan[dk][id];});});
+  S.simEmps=[];rebuildEmps();autoSave();renderAgent();
+}
+function agSimMerge(){
+  if(typeof TEST_MODE==='undefined'||!TEST_MODE||!Array.isArray(S.simEmps))return;
+  S.emps=S.emps.filter(e=>!e._sim);
+  S.simEmps.forEach(x=>S.emps.push({id:x.id,prenom:x.prenom,nom:x.type==='CDD'?x.nom+' (CDD)':x.nom+' (CDI)',postes:x.postes,heures:x.heures,actif:true,_sim:true,_name:x.prenom+' '+x.nom,_contractType:x.type||'CDI',
+    contractStart:x.debut||null,contractEnd:x.fin||null,dispo:{},dispoH:x.dispoH||null,dispoSet:!!x.dispoH,dispoNotes:'',phone:'',email:'',address:'',nir:'',cpReport:0}));
+  // Pendant la simulation, on peut masquer les vrais équipiers (ils ne sont pas supprimés, juste cachés dans cette copie)
+  if(S.simSeul!==false&&S.simEmps.length)S.emps=S.emps.filter(e=>e._sim);
+}
+// Vraie appli : recopie une fois les réglages mis au point dans la copie de test (jamais le planning, ni l'équipe fictive)
+async function agReprendreTest(){
+  try{
+    const sn=await db.collection('marmite-planning').doc('state-test').get(),d=sn.exists?sn.data():null,p=(d&&d.par)||{};
+    if(!p.agent){alert("Aucun réglage trouvé dans la copie de test.");return;}
+    const tr=(d.trames||[]).filter(t=>t.agent);
+    if(!confirm("Reprendre les réglages de la copie de test ?\n\n• Réglages de l'agent (seuils, météo, périodes, CDD, "+(p.agent.nbCdi??4)+" CDI)\n• Ticket moyen : "+(p.ticketMoyen||25)+" € (ici : "+(S.par.ticketMoyen||25)+" €)\n• "+tr.length+" trames de l'agent\n• "+((d.fixes||[]).length)+" créneaux fixes\n\nTon planning, tes équipiers et tes autres trames ne changent pas."))return;
+    S.par={...S.par,agent:p.agent,agentRepris:new Date().toISOString()};
+    ['ticketMoyen','genMidiH','genSoirH','dispoRatio'].forEach(k=>{if(p[k]!=null)S.par[k]=p[k];});
+    S.trames=getTrames().filter(t=>!t.agent).concat(tr);
+    if(Array.isArray(d.fixes))S.fixes=d.fixes;
+    agCreerTrames(false);autoSave();renderAgent();alert("✅ Réglages repris de la copie de test.");
+  }catch(e){alert('Erreur : '+e.message);}
+}
+function agSimSeul(v){S.simSeul=v;rebuildEmps();autoSave();renderAgent();}
+function agEstSim(id){return String(id||'').startsWith('sim_');}
+function agBloqueSim(id){if(agEstSim(id)){alert('Équipier de simulation : il n\'existe que dans la copie de test, sa fiche ne peut pas être modifiée.');return true;}return false;}
+// Modifie un équipier de simulation (copie de test) : la modif est enregistrée dans S.simEmps pour survivre aux reconstructions
+function simUpdate(id,patch){const x=(S.simEmps||[]).find(e=>e.id===id);if(!x)return false;Object.assign(x,patch);rebuildEmps();autoSave();return true;}
+
+// ── Écran de l'agent ──
+function agProdTag(j,serv){
+  if(j.sansCA)return'';
+  const b=serv==='midi'?j.baisseM:j.baisseS,p=serv==='midi'?j.prodM:j.prodS,c=serv==='midi'?j.nmCouv:j.nsCouv;
+  return`<div style="font-size:10px;color:var(--muted)">${Math.round(p)} € HT/h${b?` · <span style="color:var(--gold);font-weight:700" title="Les couverts demandaient : ${AG_NIV_L[c]}">↓ productivité</span>`:''}</div>`;
+}
+function agRegles(){
+  const a=AG(),tn=n=>{const t=agTrame(n);return t?t.nom:'(pas encore créée)';};
+  return`<b>Répartition midi / soir selon la météo</b> (part des couverts du jour faite le midi, le reste le soir)<br>
+    • ${AG_MET_L.chaud} : ${a.split.chaud} % le midi, ${100-a.split.chaud} % le soir — temps clair et ${a.seuilChaud} °C ou plus<br>
+    • ${AG_MET_L.beau} : ${a.split.beau} % / ${100-a.split.beau} % — temps clair, moins de ${a.seuilChaud} °C<br>
+    • ${AG_MET_L.couvert} : ${a.split.couvert} % / ${100-a.split.couvert} % — ciel couvert, moins de ${a.seuilPluie} mm de pluie<br>
+    • ${AG_MET_L.pluie} : ${a.split.pluie} % / ${100-a.split.pluie} % — ${a.seuilPluie} mm de pluie ou plus dans la journée<br>
+    • Météo lue automatiquement pour ${a.lieu} (16 jours à l'avance), modifiable jour par jour. Sans prévision : « beau ».<br>
+    <b>Niveau de chaque service</b><br>
+    • Saison, midi : mini sous ${a.midi.leger} couverts, léger de ${a.midi.leger} à ${a.midi.calme-1}, calme de ${a.midi.calme} à ${a.midi.normal-1}, normal de ${a.midi.normal} à ${a.midi.fort-1}, fort à partir de ${a.midi.fort}<br>
+    • Saison, soir : mini sous ${a.soir.leger} couverts, léger de ${a.soir.leger} à ${a.soir.calme-1}, calme de ${a.soir.calme} à ${a.soir.normal-1}, normal de ${a.soir.normal} à ${a.soir.fort-1}, fort à partir de ${a.soir.fort}<br>
+    • ⚠️ Ces niveaux servent au conseil de CDD (tableau des effectifs), à la productivité affichée, aux heures d'ouverture du service et aux postes non clés (plonge…). Le bouton ⚡ Générer, lui, décide du nombre de personnes en Moule, Frite, Bar et Salle avec la courbe des Prévisions : 1 par poste au minimum (4 au coup de feu), plus si la courbe en demande plus. Il ne baisse pas l'effectif pour tenir la productivité : il l'affiche<br>
+    <b>Productivité</b><br>
+    • ${a.prodMin>0?`Au moins ${a.prodMin} € de CA HT prévu par heure d'équipier, contrôlé ${a.prodMode==='service'?'sur chaque service (midi et soir séparément)':'sur la journée entière'}`:'Contrôle de productivité désactivé (minimum à 0)'}<br>
+    • Le CA prévu est en TTC : l'appli le convertit en HT avec une TVA moyenne de ${String(a.tva).replace('.',',')} % (CA HT = CA TTC ÷ ${agTv().toFixed(3).replace(/0+$/,'').replace(/\.$/,'').replace('.',',')})${a.prodMin>0?`, soit un minimum de ${Math.round(a.prodMin*agTv())} € TTC par heure`:''}<br>
+    • Couleurs : vert = minimum tenu, rouge = en dessous. La même règle sert à l'agent, au badge 📈 du Planning, à l'impression et à l'export Excel<br>
+    • Si le minimum n'est pas tenu, l'agent baisse le niveau${a.prodMode==='service'?' du service concerné':' du service le moins productif'}, d'un cran à la fois, jusqu'à le tenir ou jusqu'au niveau mini<br>
+    • Si même le niveau mini ne tient pas le minimum, le jour est signalé en rouge (⛔)<br>
+    • Heures comptées : tous les créneaux de la trame du service, mise en place et creux compris. CA du service = CA du jour × part du midi ou du soir<br>
+    • Jour sans couverts prévus : niveau normal par défaut<br>
+    • Un créneau qui commence avant ${fT(a.coupure)} appartient au midi, les autres au soir<br>
+    • Saison : créneaux pris dans ${AG_NIV.map(n=>tn(n)).join(', ')}<br>
+    <b>Périodes</b><br>
+    ${[3,4,5,6,7,8,9,10,11,12,1,2].map(m=>{const p=a.periodes[m];return`• ${AG_MOIS[m]} : ${p.jeu==='ferme'||!(p.jours||[]).length?'fermé':AG_JEU_L[p.jeu]+', ouvert '+((p.jours||[]).length===7?'tous les jours':(p.jours||[]).map(j=>AG_JS[j].toLowerCase()).join(', '))}`;}).join('<br>')}<br>
+    • Avant-saison, midi : mini sous ${a.avMidi.calme} couverts, calme de ${a.avMidi.calme} à ${a.avMidi.normal-1}, normal à partir de ${a.avMidi.normal}<br>
+    • Avant-saison, soir : mini sous ${a.avSoir.calme} couverts, calme de ${a.avSoir.calme} à ${a.avSoir.normal-1}, normal à partir de ${a.avSoir.normal}<br>
+    • Avant-saison : 3 niveaux seulement (mini, calme, normal), créneaux pris dans ${AG_NIV_AV.map(n=>tn('avant_'+n)).join(', ')}<br>
+    • Avant-saison : les trames sont faites pour tes 4 salariés, avec toi sur place toute la journée (creux de l'après-midi, bar, caisse). Tu n'es pas placé par l'agent et tes heures ne comptent pas dans la productivité<br>
+    • Effectifs prévus : toi + ${a.nbCdi} CDI tous les mois d'ouverture, plus les CDD et extras choisis mois par mois (extras : ${(a.extraJours||[]).map(j=>AG_JS[j].toLowerCase()).join(', ')}, ${a.extraH} h par jour). L'agent conseille le nombre de CDD d'après les heures demandées par les trames<br>
+    • Jour fermé : aucun créneau. Un jour précis peut être ouvert ou fermé à la main dans le tableau<br>
+    <b>Placement des équipiers</b><br>
+    • Seulement sur un poste que l'équipier sait tenir, dans ses disponibilités, hors absences et dans sa période de contrat<br>
+    ${a.annu.actif?`<b>Annualisation des heures sur la saison</b><br>
+    • Salariés en CDI : objectif = nombre de semaines de la saison × heures du contrat (saison ${(()=>{const s=agSaison(iso(MON));return s?'du '+fD(s.debut)+' au '+fD(s.fin)+(s.auto?', déduite des périodes':''):'non définie';})()})<br>
+    • Chaque semaine, la cible d'un salarié = heures qui lui restent ÷ semaines restantes. Ceux qui sont en retard passent en priorité<br>
+    • Plafond : ${Math.min(+a.annu.plafond||44,LG('lgMaxSem'))} h par semaine (jamais plus que la durée maximale légale)<br>
+    • Salaire lissé sur la base du contrat, compte fait en fin de saison : au-delà de l'objectif, heures supplémentaires<br>
+    • CDD et extras : au plus ${a.depasse} h au-delà des heures du contrat dans la semaine<br>`:`• Au plus ${a.depasse} h au-delà des heures du contrat dans la semaine (annualisation désactivée)<br>`}
+    • Chacun garde son poste principal autant que possible, et les heures sont réparties selon les contrats<br>
+    <b>Règles légales appliquées</b> (seuils dans Params)<br>${legalRulesHtml()}`;
+}
+function renderAgent(){
+  const el=document.getElementById('tab-agent');if(!el)return;
+  if(!METEO.charge)agMeteoCharger();
+  const a=AG(),dks=days().map(iso),J=dks.map(agJour);
+  const test=typeof TEST_MODE!=='undefined'&&TEST_MODE;
+  const sel=(v,opts,on)=>`<select class="tag-select" style="width:auto;padding:5px 6px;font-size:12px" onchange="${on}">${opts}</select>`;
+  const lignes=J.map(j=>{
+    const d=new Date(j.dk+'T12:00'),m=METEO.jours[j.dk];
+    const metOpts=`<option value="">${j.metAuto?'Auto : '+AG_MET_I[j.metAuto]:'Auto : sans prévision'}</option>`+AG_MET.map(k=>`<option value="${k}" ${j.metManuel&&j.met===k?'selected':''}>${AG_MET_L[k]}</option>`).join('');
+    const ouvSel=`<select class="tag-select" id="ag-ouv-${j.dk}" style="width:auto;padding:3px 4px;font-size:11px" onchange="agSetOuvert('${j.dk}',this.value)"><option value="">${j.ouvForce?'Auto':'Auto : '+(j.ouvert?'ouvert':'fermé')}</option><option value="1" ${j.ouvForce&&j.ouvert?'selected':''}>Ouvert</option><option value="0" ${j.ouvForce&&!j.ouvert?'selected':''}>Fermé</option></select>`;
+    const jourTd=`<td style="text-align:left;white-space:nowrap;text-transform:capitalize"><b>${fDay(d)}</b><div style="font-size:10px;color:${j.ferme?'var(--muted)':j.jeu==='avant'?'var(--violet)':'var(--gold)'};text-transform:none">${j.ferme?'Fermé':AG_JEU_L[j.jeu]}</div>${ouvSel}</td>`;
+    if(j.ferme)return`<tr style="opacity:.6">${jourTd}<td colspan="6" style="color:var(--muted)">Fermé ce jour-là : l'agent ne pose aucun créneau</td></tr>`;
+    const nivOpts=(serv,auto,cur)=>`<option value="">Auto : ${AG_NIV_L[auto]}</option>`+(j.NV||AG_NIV).map(k=>`<option value="${k}" ${((S.agNiv||{})[j.dk]||{})[serv]===k?'selected':''}>${AG_NIV_L[k]}</option>`).join('');
+    return`<tr>
+      ${jourTd}
+      <td><input class="fc-inp" id="ag-cov-${j.dk}" type="number" min="0" value="${j.cov||''}" placeholder="?" onchange="agSetCouverts('${j.dk}',this.value)"></td>
+      <td style="white-space:nowrap">${sel(j.met,metOpts,`agSetMeteo('${j.dk}',this.value)`)}<div style="font-size:10px;color:var(--muted)">${m?Math.round(m.tmax)+' °C · '+(+m.pluie||0).toFixed(1)+' mm':''}</div></td>
+      <td style="white-space:nowrap"><b>${j.pct} %</b> / ${100-j.pct} %</td>
+      <td><div style="display:flex;gap:6px;align-items:center;justify-content:center"><b style="min-width:28px">${j.sansCA?'—':j.midi}</b>${sel(j.nm,nivOpts('midi',j.nmAuto),`agSetNiv('${j.dk}','midi',this.value)`)}</div>${agProdTag(j,'midi')}</td>
+      <td><div style="display:flex;gap:6px;align-items:center;justify-content:center"><b style="min-width:28px">${j.sansCA?'—':j.soir}</b>${sel(j.ns,nivOpts('soir',j.nsAuto),`agSetNiv('${j.dk}','soir',this.value)`)}</div>${agProdTag(j,'soir')}</td>
+      <td style="white-space:nowrap">${j.sansCA?'—':`<b style="color:${j.ko?'var(--red)':'var(--green)'}">${Math.round(j.prodJ)} € HT/h</b><div style="font-size:10px;color:var(--muted)">${fNum(j.HM+j.HS)} h prévues</div>`}</td>
+    </tr>`;}).join('');
+  const sansCA=J.filter(j=>j.sansCA&&!j.ferme).length;
+  const R=S.agRapport&&S.agRapport.semaine===iso(MON)?S.agRapport:null;
+  const inp=(id,v,on,w)=>`<input class="fc-inp" id="${id}" type="number" value="${v}" style="width:${w||60}px" onchange="${on}">`;
+  el.innerHTML=`
+  <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+    <div><div style="font-size:17px;font-weight:800;color:var(--text)">🤖 Agent planning</div>
+    <div style="font-size:12px;color:var(--text-2)">Il lit les couverts et la météo, choisit le niveau du midi et du soir, puis fait le premier jet du planning. Tu retouches ensuite dans l'onglet Planning.</div></div>
+  </div>
+  ${test?`<div class="card" style="padding:10px 12px;margin-bottom:10px;border-color:var(--orange)">
+    <div style="font-size:12px;color:var(--orange);font-weight:700">🧪 Copie de test</div>
+    <div style="font-size:12px;color:var(--text-2);margin:4px 0 8px">Le planning, les trames et les réglages de cette copie sont séparés de la vraie appli. L'équipe et les absences sont les vraies (lecture seule ici). ${(S.simEmps||[]).length?`<b>${S.simEmps.length} équipiers de simulation</b> construits depuis ton tableau des besoins ci-dessous (${a.nbCdi} CDI annualisés + les CDD/extras selon les mois où tu en as besoin). Ils sont créés <b>formés à tous les postes</b> (ouverture, fermeture incluses) et leur fiche est <b>modifiable</b> dans l'onglet 🗂 RH (postes, contrat, dispos).`:'Crée une équipe de simulation à partir de ton tableau des besoins, et génère un prévisionnel pour faire tourner le planning sur des chiffres réalistes — sans toucher au réel. Les équipiers fictifs sont formés à tous les postes et modifiables dans l\'onglet RH.'}</div>
+    <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn-pri" onclick="agSimEquipePeriodes()">👥 Créer l'équipe de simulation depuis le tableau (CDI + CDD)</button><button class="btn-sec" onclick="agSimPrevisionnel()">📅 Générer le prévisionnel de la saison</button>${(S.simEmps||[]).length?'<button class="btn-sec" style="color:var(--red)" onclick="agSimRetirer()">Retirer la simulation</button>':''}</div>
+    ${(S.simEmps||[]).length?`<label style="display:flex;gap:8px;align-items:center;font-size:12px;color:var(--text-2);margin-top:8px;cursor:pointer"><input type="checkbox" id="ag-simseul" ${S.simSeul!==false?'checked':''} onchange="agSimSeul(this.checked)"> Utiliser seulement l'équipe de simulation (tes vrais équipiers sont cachés dans cette copie, pas supprimés)</label>`:''}
+  </div>`:''}
+  <div class="card" style="padding:10px 12px;margin-bottom:10px">
+    <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+      <button class="btn-sec" onclick="changeWeek(-1)" style="font-size:17px;padding:6px 10px">‹</button>
+      <div style="flex:1;text-align:center;min-width:110px;font-weight:700;font-size:13px;color:var(--text)">${fWk(MON)}</div>
+      <button class="btn-sec" onclick="changeWeek(1)" style="font-size:17px;padding:6px 10px">›</button>
+      ${moisPickerHtml()}
+      <button class="btn-sec" onclick="agMeteoCharger(true)" style="font-size:12px">🔄 Météo</button>
+    </div>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:6px">Météo : ${METEO.statut==='ok'?'prévisions '+a.lieu+' chargées':METEO.statut==='err'?'impossible de la charger (internet ?) : choisis-la à la main':'chargement…'} · Couverts : repris de l'onglet Planning et de l'appli Prévisions, modifiables ici.</div>
+    <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px;text-align:center;min-width:640px" class="ag-tab">
+      <thead><tr style="color:var(--text-2);font-size:11px"><th style="text-align:left">Jour</th><th>Couverts</th><th>Météo</th><th>Midi / soir</th><th>Midi</th><th>Soir</th><th>Productivité</th></tr></thead>
+      <tbody>${lignes}</tbody></table></div>
+    ${sansCA?`<div style="font-size:12px;color:var(--orange);margin-top:6px">⚠️ ${sansCA} jour(s) sans couverts prévus : niveau normal par défaut.</div>`:''}
+    ${J.some(j=>j.baisseM||j.baisseS)?`<div style="font-size:12px;color:var(--gold);margin-top:6px">↓ Niveau baissé pour tenir ${a.prodMin} € de CA HT par heure d'équipier (contrôle ${a.prodMode==='service'?'sur chaque service':'sur la journée'}).</div>`:''}
+    ${J.some(j=>j.ko)?`<div style="font-size:12px;color:var(--red);margin-top:4px">⛔ ${J.filter(j=>j.ko).length} jour(s) restent sous ${a.prodMin} € HT/h même au plus bas niveau possible : allège la trame Mini ou revois les couverts.</div>`:''}
+    <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:10px;align-items:center">
+      <button class="btn-pri" id="ag-go" onclick="genSemaine()" style="background:linear-gradient(135deg,var(--gold),var(--amber));color:#111">⚡ Générer le planning</button>
+      <label style="font-size:11px;color:var(--text-2)">Midi&nbsp;<input class="fc-inp" type="number" min="1" step="0.5" value="${+S.par.genMidiH||2}" style="width:48px" onchange="S.par.genMidiH=Math.max(0.5,+this.value||2);autoSave();renderAgent()"> h</label>
+      <label style="font-size:11px;color:var(--text-2)">Soir&nbsp;<input class="fc-inp" type="number" min="1" step="0.5" value="${+S.par.genSoirH||4}" style="width:48px" onchange="S.par.genSoirH=Math.max(0.5,+this.value||4);autoSave();renderAgent()"> h</label>
+      <button class="btn-sec" onclick="showTab('planning')">📅 Voir le planning</button>
+      <button class="btn-sec" onclick="window.open('https://cevapizza11.github.io/prevision/','_blank')">🔮 Ouvrir les Prévisions ↗</button>
+    </div>
+    <div style="font-size:11px;color:var(--muted);margin-top:6px">⚡ Générer : pour chaque poste clé (Moule, Frite, Bar, Salle), pose un créneau minimum sur le coup de feu — <b>${+S.par.genMidiH||2} h au midi</b> et <b>${+S.par.genSoirH||4} h au soir</b> (réglables ci-dessus) — puis affecte les équipiers et affiche les heures/équipiers manquants. Au rush, l'effectif de chaque poste suit <b>automatiquement</b> la courbe des prévisions : au minimum 1 par poste (4 au rush), et plus si la courbe en demande plus. Les postes Plonge/Sauce gardent la trame. Ce qui n'est pas pourvu reste en 🟨 « À pourvoir ». Résultat en brouillon (à valider/annuler dans Planning). <i>La prévision de la semaine est chargée automatiquement avant de générer.</i></div>
+  </div>
+  ${!test&&!S.par.agentRepris?`<div class="card" style="padding:10px 12px;margin-bottom:10px;border-left:4px solid var(--gold)"><div style="font-size:12px;color:var(--text-2);margin-bottom:8px"><b>Première utilisation ici ?</b> Récupère d'un coup les réglages mis au point dans la copie de test. Ton planning et tes équipiers ne changent pas.</div><button class="btn-pri" onclick="agReprendreTest()">♻️ Reprendre mes réglages de la copie de test</button></div>`:''}
+  ${agEffectifsHtml()}
+  ${agCompteurHtml()}
+  ${R?agRapportHtml(R):''}
+  <div class="card" style="padding:10px 12px;margin-bottom:10px">
+    <div style="font-size:13px;font-weight:800;color:var(--text);margin-bottom:8px">⚙️ Réglages de l'agent</div>
+    <div style="font-size:12px;color:var(--text-2);margin-bottom:4px"><b>Part du midi selon la météo</b> (en %)</div>
+    <div class="row" style="gap:10px;flex-wrap:wrap;margin-bottom:8px">${AG_MET.map(k=>`<label style="font-size:12px;color:var(--text-2)">${AG_MET_L[k]}<br>${inp('ag-sp-'+k,a.split[k],`agSet('split.${k}',Math.max(0,Math.min(100,+this.value||0)));renderAgent()`)}</label>`).join('')}</div>
+    <div class="row" style="gap:10px;flex-wrap:wrap;margin-bottom:8px">
+      <label style="font-size:12px;color:var(--text-2)">« Chaud » à partir de (°C)<br>${inp('ag-chaud',a.seuilChaud,`agSet('seuilChaud',+this.value||28);renderAgent()`)}</label>
+      <label style="font-size:12px;color:var(--text-2)">« Pluie » à partir de (mm)<br>${inp('ag-pluie',a.seuilPluie,`agSet('seuilPluie',+this.value||0);renderAgent()`)}</label>
+      <label style="font-size:12px;color:var(--text-2)">Le soir commence à<br><input class="fc-inp" id="ag-coup" type="time" value="${m2hhmm(a.coupure)}" style="width:90px" onchange="agSet('coupure',hhmm2m(this.value));renderAgent()"></label>
+      <label style="font-size:12px;color:var(--text-2)">Nombre de CDI (hors toi)<br><input class="fc-inp" id="ag-nbcdi" type="number" min="0" value="${a.nbCdi}" style="width:60px" onchange="agSet('nbCdi',Math.max(0,+this.value||0));renderAgent()"></label>
+      <label style="font-size:12px;color:var(--text-2)">Annualisation sur la saison (CDI)<br><select class="tag-select" id="ag-annu" style="width:auto;padding:5px 6px;font-size:12px" onchange="agSet('annu.actif',this.value==='1');renderAgent()"><option value="1" ${a.annu.actif?'selected':''}>Oui</option><option value="0" ${!a.annu.actif?'selected':''}>Non</option></select></label>
+      <label style="font-size:12px;color:var(--text-2)">Plafond par semaine (h)<br>${inp('ag-plaf',a.annu.plafond,`agSet('annu.plafond',Math.max(1,Math.min(48,+this.value||44)));renderAgent()`)}</label>
+      <label style="font-size:12px;color:var(--text-2)">Début de saison<br><input class="fc-inp" id="ag-sdeb" type="date" value="${a.annu.debut||''}" style="width:130px" onchange="agSet('annu.debut',this.value);renderAgent()"></label>
+      <label style="font-size:12px;color:var(--text-2)">Fin de saison<br><input class="fc-inp" id="ag-sfin" type="date" value="${a.annu.fin||''}" style="width:130px" onchange="agSet('annu.fin',this.value);renderAgent()"></label>
+      <label style="font-size:12px;color:var(--text-2)">Non annualisés : heures au-delà du contrat<br>${inp('ag-dep',a.depasse,`agSet('depasse',Math.max(0,+this.value||0));renderAgent()`)}</label>
+    </div>
+    <div style="font-size:12px;color:var(--text-2);margin-bottom:4px"><b>Productivité</b></div>
+    <div class="row" style="gap:10px;flex-wrap:wrap;margin-bottom:8px">
+      <label style="font-size:12px;color:var(--text-2)">CA HT minimum par heure d'équipier (€)<br>${inp('ag-prod',a.prodMin,`agSet('prodMin',Math.max(0,+this.value||0));renderAgent()`,70)}</label>
+      <label style="font-size:12px;color:var(--text-2)">TVA moyenne (%)<br><input class="fc-inp" id="ag-tva" type="number" min="0" max="20" step="0.1" value="${a.tva}" style="width:60px" onchange="agSet('tva',Math.max(0,Math.min(20,+this.value||0)));renderAgent()"></label>
+      <label style="font-size:12px;color:var(--text-2)">Contrôle<br><select class="tag-select" id="ag-pmode" style="width:auto;padding:5px 6px;font-size:12px" onchange="agSet('prodMode',this.value);renderAgent()"><option value="jour" ${a.prodMode!=='service'?'selected':''}>sur la journée entière</option><option value="service" ${a.prodMode==='service'?'selected':''}>sur chaque service</option></select></label>
+    </div>
+    <div style="font-size:12px;color:var(--text-2);margin-bottom:4px"><b>Seuils de couverts en saison</b> (à partir de…)</div>
+    <div class="row" style="gap:10px;flex-wrap:wrap;margin-bottom:8px">
+      <label style="font-size:12px;color:var(--text-2)">Midi léger<br>${inp('ag-ml',a.midi.leger,`agSet('midi.leger',+this.value||0);renderAgent()`)}</label>
+      <label style="font-size:12px;color:var(--text-2)">Midi calme<br>${inp('ag-mc',a.midi.calme,`agSet('midi.calme',+this.value||0);renderAgent()`)}</label>
+      <label style="font-size:12px;color:var(--text-2)">Midi normal<br>${inp('ag-mn',a.midi.normal,`agSet('midi.normal',+this.value||0);renderAgent()`)}</label>
+      <label style="font-size:12px;color:var(--text-2)">Midi fort<br>${inp('ag-mf',a.midi.fort,`agSet('midi.fort',+this.value||0);renderAgent()`)}</label>
+      <label style="font-size:12px;color:var(--text-2)">Soir léger<br>${inp('ag-sl',a.soir.leger,`agSet('soir.leger',+this.value||0);renderAgent()`)}</label>
+      <label style="font-size:12px;color:var(--text-2)">Soir calme<br>${inp('ag-sc',a.soir.calme,`agSet('soir.calme',+this.value||0);renderAgent()`)}</label>
+      <label style="font-size:12px;color:var(--text-2)">Soir normal<br>${inp('ag-sn',a.soir.normal,`agSet('soir.normal',+this.value||0);renderAgent()`)}</label>
+      <label style="font-size:12px;color:var(--text-2)">Soir fort<br>${inp('ag-sf',a.soir.fort,`agSet('soir.fort',+this.value||0);renderAgent()`)}</label>
+    </div>
+    <div style="font-size:12px;color:var(--text-2);margin-bottom:4px"><b>Seuils de couverts en avant-saison</b> (à partir de…)</div>
+    <div class="row" style="gap:10px;flex-wrap:wrap;margin-bottom:8px">
+      <label style="font-size:12px;color:var(--text-2)">Midi calme<br>${inp('ag-amc',a.avMidi.calme,`agSet('avMidi.calme',+this.value||0);renderAgent()`)}</label>
+      <label style="font-size:12px;color:var(--text-2)">Midi normal<br>${inp('ag-amn',a.avMidi.normal,`agSet('avMidi.normal',+this.value||0);renderAgent()`)}</label>
+      <label style="font-size:12px;color:var(--text-2)">Soir calme<br>${inp('ag-asc',a.avSoir.calme,`agSet('avSoir.calme',+this.value||0);renderAgent()`)}</label>
+      <label style="font-size:12px;color:var(--text-2)">Soir normal<br>${inp('ag-asn',a.avSoir.normal,`agSet('avSoir.normal',+this.value||0);renderAgent()`)}</label>
+    </div>
+    <div style="font-size:12px;color:var(--text-2);margin-bottom:4px"><b>Périodes et jours d'ouverture</b> (on peut aussi ouvrir ou fermer un jour précis dans le tableau du haut)</div>
+    <div style="overflow-x:auto;margin-bottom:10px"><table class="ag-tab" style="border-collapse:collapse;font-size:12px;text-align:center;min-width:520px">
+      <thead><tr style="color:var(--text-2);font-size:11px"><th style="text-align:left">Mois</th><th>Trames</th>${AG_JS.slice(1).map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>
+      ${[3,4,5,6,7,8,9,10,11,12,1,2].map(m=>{const p=a.periodes[m];return`<tr><td style="text-align:left">${AG_MOIS[m]}</td><td><select class="tag-select" id="ag-per-${m}" style="width:auto;padding:3px 5px;font-size:11px" onchange="agSetPeriode(${m},'jeu',this.value)">${['ferme','avant','saison'].map(k=>`<option value="${k}" ${p.jeu===k?'selected':''}>${AG_JEU_L[k]}</option>`).join('')}</select></td>${[1,2,3,4,5,6,7].map(j=>`<td><input type="checkbox" id="ag-per-${m}-${j}" ${p.jeu==='ferme'?'disabled':''} ${(p.jours||[]).includes(j)&&p.jeu!=='ferme'?'checked':''} onchange="agSetPeriode(${m},${j},this.checked)"></td>`).join('')}</tr>`;}).join('')}
+    </tbody></table></div>
+    <div style="font-size:12px;color:var(--text-2);margin-bottom:4px"><b>Créneaux de chaque niveau</b> : horaires et postes se modifient dans l'onglet 📐 Trames</div>
+    <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px">
+      ${AG_KEYS.map(n=>{const t=agTrame(n);return`<button class="btn-sec" onclick="${t?`_trameId='${t.id}';showTab('trames')`:`agCreerTrames(false);renderAgent()`}">${t?'✏️ '+t.nom:'＋ Créer '+AG_KEY_L[n]}</button>`;}).join('')}
+      <button class="btn-sec" style="color:var(--red)" onclick="if(confirm('Remettre les 8 trames de l\\'agent à leurs créneaux d\\'origine ?')){agCreerTrames(true);renderAgent();}">↺ Trames d'origine</button>
+    </div>
+    <div style="font-size:12px;font-weight:700;color:var(--text);margin-bottom:4px">📋 Toutes les règles actives</div>
+    <div style="font-size:12px;color:var(--text-2);line-height:1.7">${agRegles()}</div>
+  </div>`;
+}
+function agCompteurHtml(){
+  const a=AG();if(!a.annu.actif)return'';
+  const lundi=iso(MON),s=agSaison(lundi);if(!s)return'';
+  const emps=S.emps.filter(e=>e.actif!==false&&agAnnualise(e));
+  const PL=Math.min(+a.annu.plafond||44,LG('lgMaxSem'));
+  const nb=agNbSem(s.debut,s.fin);
+  const rows=emps.map(e=>({e,c:agCompteur(e,lundi)})).sort((x,y)=>(x.e.prenom+x.e.nom).localeCompare(y.e.prenom+y.e.nom,'fr',{numeric:true})).map(({e,c})=>{
+    const col=c.rythme>PL?'var(--red)':c.rythme<=0?'var(--green)':'var(--text)';
+    const pct=Math.max(0,Math.min(100,(c.avant+c.semaine)/c.obj*100));
+    return`<tr><td style="text-align:left">${(e.prenom+' '+e.nom).trim()}</td><td>${fNum(Math.round(c.obj))} h</td><td>${fNum(c.avant)} h</td><td>${fNum(c.semaine)} h</td>
+      <td style="min-width:90px"><div style="height:6px;background:var(--bg);border-radius:3px;overflow:hidden"><div style="height:100%;width:${pct}%;background:var(--gold)"></div></div><div style="font-size:10px;color:var(--muted)">${Math.round(pct)} %</div></td>
+      <td>${fNum(Math.round(c.reste))} h</td><td>${c.semRest}</td><td style="font-weight:700;color:${col}">${c.rythme<=0?'objectif atteint':fNum(Math.round(c.rythme*10)/10)+' h/sem'}</td></tr>`;}).join('');
+  const hors=lundi>s.fin||iso(addD(MON,6))<s.debut;
+  return`<div class="card" style="padding:10px 12px;margin-bottom:10px">
+    <div style="font-size:13px;font-weight:800;color:var(--text)">⏱️ Compteur d'heures de la saison</div>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:8px">Saison du ${fD(s.debut)} au ${fD(s.fin)} ${s.debut.slice(0,4)}${s.auto?' (déduite des périodes)':''} · ${fNum(Math.round(nb*10)/10)} semaines · objectif = semaines × heures du contrat · salariés en CDI${hors?' · <b>cette semaine est hors saison</b>':''}</div>
+    ${emps.length?`<div style="overflow-x:auto"><table class="ag-tab" style="width:100%;border-collapse:collapse;font-size:12px;text-align:center;min-width:600px">
+      <thead><tr style="color:var(--text-2);font-size:11px"><th style="text-align:left">Équipier</th><th>Objectif saison</th><th>Fait avant</th><th>Cette semaine</th><th>Avancement</th><th>Reste</th><th>Semaines restantes</th><th>Rythme à tenir</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div style="font-size:11px;color:var(--muted);margin-top:6px">Rythme à tenir = heures restantes ÷ semaines restantes. L'agent s'en sert comme cible de la semaine, sans dépasser ${PL} h. En rouge : le rythme dépasse ${PL} h, les heures ne pourront pas toutes être rattrapées. Les semaines passées comptent si elles ont été planifiées dans l'appli : planifie les semaines dans l'ordre.</div>`:'<div style="font-size:12px;color:var(--muted)">Aucun salarié en CDI.</div>'}
+  </div>`;
+}
+function agRapportHtml(R){
+  const tot=R.parJour.reduce((s,d)=>s+d.h,0),ca=R.parJour.reduce((s,d)=>s+d.ca,0),vid=R.parJour.reduce((s,d)=>s+d.vides,0);
+  const pill=n=>`<span style="font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;border:1px solid currentColor;color:${n==='fort'?'var(--red)':n==='calme'?'var(--green)':n==='mini'?'var(--violet)':n==='leger'?'var(--text-2)':'var(--gold)'}">${AG_NIV_L[n]}</span>`;
+  const jours=R.parJour.map(d=>d.ferme?`<tr><td style="text-align:left;text-transform:capitalize">${fDay(new Date(d.dk+'T12:00'))}</td><td colspan="7" style="color:var(--muted)">Fermé</td></tr>`:`<tr><td style="text-align:left;text-transform:capitalize">${fDay(new Date(d.dk+'T12:00'))}${d.jeu==='avant'?'<br><small style="color:var(--violet)">avant-saison</small>':''}</td><td>${AG_MET_I[d.met]}</td><td>${d.cov||'—'}</td><td>${pill(d.nm)}</td><td>${pill(d.ns)}</td><td>${fNum?fNum(d.h):d.h} h</td><td>${d.ca&&d.h?Math.round(d.ca/d.h)+' €':'—'}</td><td style="color:${d.vides?'var(--orange)':'var(--green)'};font-weight:700">${d.vides?'🟨 '+d.vides:'✔'}</td></tr>`).join('');
+  const emps=R.parEmp.slice().sort((x,y)=>x.nom.localeCompare(y.nom,'fr',{numeric:true})).map(e=>`<tr><td style="text-align:left">${e.nom}</td><td style="font-weight:700;color:${e.hs>e.heures?'var(--orange)':e.hs<e.heures-4?'var(--muted)':'var(--text)'}">${fNum?fNum(e.hs):e.hs} h</td><td>${e.annu?`${Math.round(e.annu.fait)} / ${Math.round(e.annu.obj)} h`:e.heures+' h'}</td><td>${e.nj}</td><td>${e.cp||'—'}</td><td>${e.warns?'⚠️ '+e.warns:'—'}</td></tr>`).join('');
+  const rs=R.raisons.length?`<div style="font-size:12px;color:var(--orange);font-weight:700;margin:8px 0 4px">🟨 Créneaux à pourvoir à la main</div><div style="font-size:12px;color:var(--text-2);line-height:1.6">${R.raisons.map(r=>`• ${fD(r.dk)} · ${r.poste} ${fT(r.s)}–${r.e>=1440?'24h':fT(r.e)} : ${r.pourquoi}`).join('<br>')}</div>`:'';
+  return`<div class="card" id="ag-rapport" style="padding:10px 12px;margin-bottom:10px">
+    <div style="font-size:13px;font-weight:800;color:var(--text)">📝 Ce que l'agent a fait</div>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:8px">${new Date(R.le).toLocaleString('fr-FR')} · ${R.mode==='zero'?'repartir de zéro':'planning complété'} · ${R.iter} essais comparés${R.trames?' · trames de l\'agent créées':''}</div>
+    <div style="font-size:13px;color:var(--text);margin-bottom:8px">${fNum?fNum(tot):tot} h planifiées · ${ca?Math.round(ca).toLocaleString('fr-FR')+' € de CA prévu · '+Math.round(ca/Math.max(1,tot))+' € par heure · ':''}${vid?`<b style="color:var(--orange)">${vid} créneau(x) à pourvoir</b>`:'<b style="color:var(--green)">tous les créneaux sont pourvus</b>'}</div>
+    <div style="overflow-x:auto"><table class="ag-tab" style="width:100%;border-collapse:collapse;font-size:12px;text-align:center;min-width:520px">
+      <thead><tr style="color:var(--text-2);font-size:11px"><th style="text-align:left">Jour</th><th>Météo</th><th>Couverts</th><th>Midi</th><th>Soir</th><th>Heures</th><th>CA / h</th><th>À pourvoir</th></tr></thead><tbody>${jours}</tbody></table></div>
+    ${R.baisses?`<div style="font-size:12px;color:var(--gold);margin-top:8px">↓ ${R.baisses} jour(s) avec un niveau baissé pour tenir ${R.prodMin} € ${R.ht?'HT':'TTC'} par heure d'équipier.</div>`:''}
+    ${(R.prodKO||[]).length?`<div style="font-size:12px;color:var(--red);margin-top:4px">⛔ Sous ${R.prodMin} € ${R.ht?'HT':'TTC'}/h même au plus bas : ${R.prodKO.map(p=>fD(p.dk)+' ('+p.prod+' €/h)').join(', ')}.</div>`:''}
+    ${rs}
+    <details style="margin-top:8px"><summary style="font-size:12px;font-weight:700;color:var(--text);cursor:pointer">👥 Heures par équipier</summary>
+    <div style="overflow-x:auto"><table class="ag-tab" style="width:100%;border-collapse:collapse;font-size:12px;text-align:center;min-width:420px;margin-top:6px">
+      <thead><tr style="color:var(--text-2);font-size:11px"><th style="text-align:left">Équipier</th><th>Planifié</th><th>Saison faite / objectif<br><small>(ou contrat)</small></th><th>Jours</th><th>Coupures</th><th>Avertissements</th></tr></thead><tbody>${emps}</tbody></table></div>
+    <div style="font-size:11px;color:var(--muted);margin-top:4px">Les règles bloquantes (repos, amplitude, durées, jours de repos) sont toutes respectées. Les avertissements sont les pauses de 20 min à prévoir sur les services de plus de ${LG('lgPause')} h.</div></details>
+  </div>`;
 }
 
 // ═══════════════════════════════════
@@ -707,8 +1587,9 @@ function startApp(){
   const ds=days().map(iso);
   if(!ds.includes(SEL))SEL=ds[0];
   initDrag();
-  // Lien direct vers l'onglet Demandes (depuis l'appli équipier, mode Chef)
-  showTab(/^#demandes/.test(location.hash||'') ? 'demandes' : 'planning');
+  // Liens directs : #demandes (appli équipier, mode Chef) · #agent / #periodes (appli Prévisions)
+  const _h=location.hash||'';
+  showTab(/^#demandes/.test(_h) ? 'demandes' : /^#(agent|periodes|ouverture)/.test(_h) ? 'agent' : 'planning');
 }
 function startSync(){
   if(_unsub)_unsub();
@@ -789,6 +1670,7 @@ function rebuildEmps(){
           cpReport:+(data.cpReport||0)
         };
       });
+      agSimMerge();
       if(curTab)refreshTab();
 }
 function refreshTab(){
@@ -801,13 +1683,14 @@ function refreshTab(){
   else if(curTab==='demandes')renderDemandes();
   else if(curTab==='heures')renderHeures();
   else if(curTab==='trames')renderTrames();
+  else if(curTab==='agent')renderAgent();
   else if(curTab==='export')renderExport();
 }
 
 // ═══════════════════════════════════
 // NAVIGATION
 // ═══════════════════════════════════
-const TABS=['planning','trames','tableau','position','employes','export','rh','absences','demandes','heures','params'];
+const TABS=['planning','agent','trames','tableau','position','employes','export','rh','absences','demandes','heures','params'];
 function showTab(t){
   curTab=t;
   TABS.forEach(k=>{document.getElementById('tab-'+k).style.display=k===t?'':'none';});
@@ -817,6 +1700,9 @@ function showTab(t){
 }
 function changeWeek(n){MON=addD(MON,n*7);const ds=days().map(iso);if(!ds.includes(SEL))SEL=ds[0];showTab(curTab);}
 function goToday(){MON=monday(new Date());SEL=iso(new Date());showTab(curTab);}
+// Saut rapide à un mois (sélecteur de mois)
+function allerAuMois(val){if(!val)return;const a=String(val).split('-'),y=+a[0],m=+a[1];if(!y||!m)return;const d=new Date(y,m-1,1);MON=monday(d);const ds=days().map(iso);SEL=ds.includes(iso(d))?iso(d):ds[0];showTab(curTab);}
+function moisPickerHtml(){return '<input type="month" value="'+iso(MON).slice(0,7)+'" onchange="allerAuMois(this.value)" title="Aller directement à un mois" style="font-size:11px;padding:5px 7px;border-radius:7px;border:1px solid var(--blue-bg);background:var(--surface);color:var(--text)">';}
 function selDay(dk){SEL=dk;renderPlanning();}
 function fcChange(k,v){
   S.fc[SEL]=S.fc[SEL]||{};S.fc[SEL][k]=v;S.fc[SEL].source='manuel';autoSave();
@@ -830,24 +1716,228 @@ function fcChange(k,v){
 // AUTO-GEN
 // ═══════════════════════════════════
 const AUTO_SL=[{s:11*60+30,e:17*60+30},{s:17*60,e:23*60},{s:11*60+30,e:23*60},{s:12*60,e:18*60},{s:18*60,e:22*60},{s:14*60,e:20*60}];
-function autoGen(){
-  const ds=days(),np={};
-  ds.forEach(d=>{np[iso(d)]={};});
-  const worked=Object.fromEntries(S.emps.map(e=>[e.id,0]));
-  const target=Object.fromEntries(S.emps.map(e=>[e.id,Math.max(1,Math.round(e.heures/6))]));
-  const ranked=[...ds].sort((a,b)=>getTrans(S.fc[iso(b)]||{})-getTrans(S.fc[iso(a)]||{}));
-  for(const day of ranked){
-    const dk=iso(day);let si=0;
-    getPostes().forEach(p=>{
-      const need=(calcNeeds(S.fc[dk]||{}))[p.id];if(!need)return;
-      const cands=S.emps.filter(e=>(e.postes||[]).includes(p.id)&&!absOn(e.id,dk)&&inContract(e,dk)&&dayAvail(e,dk)&&!np[dk][e.id]?.length&&worked[e.id]<target[e.id])
-        .sort((a,b)=>(target[b.id]-worked[b.id])-(target[a.id]-worked[a.id]));
-      let n=0;const g=(dd,ee)=>np[dd]?(np[dd][ee]||[]):shifts(dd,ee);for(const emp of cands){if(n>=need)break;let sl=null;for(let t=0;t<AUTO_SL.length;t++){const c=AUTO_SL[(si+t)%AUTO_SL.length];if(isAvail(emp,dk,c.s,c.e)&&!legalCheck(emp.id,dk,[{s:c.s,e:c.e}],g).errs.length){sl=c;break;}}if(!sl)continue;np[dk][emp.id]=[{s:sl.s,e:sl.e,poste:p.id}];worked[emp.id]++;n++;si++;}
-    });
-  }
-  ds.forEach(d=>{S.plan[iso(d)]=np[iso(d)];});
-  autoSave();renderPlanning();
+// ═══════════════════════════════════
+// ⚡ GÉNÉRATEUR DE SEMAINE
+// Chemin : Prévisions → création des créneaux → pourvoir auto
+// 1) besoin productif = courbe de besoin de l'appli Prévisions (par poste, 30 min)
+// 2) + créneaux fixes (ouvertures / fermetures : besoin obligatoire mais NON productif)
+// 3) ⚡ pourvoir auto : affecte les équipiers (dispo, qualifiés, règles légales)
+// Résultat = brouillon, à vérifier puis ✅ Valider ou ↺ Annuler.
+// ═══════════════════════════════════
+
+// --- Créneaux fixes (ouvertures / fermetures) ---
+// poste : un de tes postes, ou '*' = polyvalent (n'importe quel équipier)
+// jours : 'all' ou tableau de jours (0 = lundi … 6 = dimanche)
+function FIXES_DEFAUT(){
+  const P=getPostes().map(p=>p.id);
+  const has=id=>P.includes(id)?id:'*';
+  return[
+    {id:'f_ouv1',label:'Ouverture',         poste:'*',           s:9*60,     e:11*60, jours:'all'},
+    {id:'f_ouv2',label:'Ouverture',         poste:'*',           s:9*60,     e:11*60, jours:'all'},
+    {id:'f_fc',  label:'Fermeture cuisine', poste:has('Moule'),  s:22*60+30, e:24*60, jours:'all'},
+    {id:'f_fs',  label:'Fermeture salle',   poste:has('Salle'),  s:22*60+30, e:24*60, jours:'all'},
+    {id:'f_fb',  label:'Fermeture bar',     poste:has('Bar'),    s:22*60+30, e:24*60, jours:'all'},
+    {id:'f_fp',  label:'Fermeture plonge',  poste:has('Plonge'), s:22*60+30, e:24*60, jours:'all'},
+    {id:'f_ft',  label:'Fermeture terrasse',poste:'*',           s:22*60+30, e:24*60, jours:'all'}
+  ];
 }
+function getFixes(){if(!Array.isArray(S.fixes))S.fixes=FIXES_DEFAUT();return S.fixes;}
+const DOW=['Lun','Mar','Mer','Jeu','Ven','Sam','Dim'];
+function dowOf(dk){return((new Date(dk+'T12:00').getDay())+6)%7;} // 0 = lundi
+
+// Durée minimale d'un créneau généré pour un employé (on n'embauche pas pour moins de 2h)
+const GEN_MIN=120, JOUR_FIN=24*60;
+// Détecte le pas réel de la courbe de prévision (30 min aujourd'hui, 15 min dès que l'appli Prévisions le fournit)
+function curveStep(creneaux){
+  const ms=(creneaux||[]).map(c=>pvMin(c.heure)).filter(x=>x!=null).sort((a,b)=>a-b);
+  let g=30;for(let i=1;i<ms.length;i++){const d=ms[i]-ms[i-1];if(d>0&&d<g)g=d;}
+  return g||30;
+}
+// Transforme une courbe de besoins (par pas de 'step' min) en blocs continus superposés,
+// puis étire chaque bloc trop court jusqu'à la durée mini (2h).
+function layerToShifts(pts,step){
+  if(!pts.length)return[];
+  const map={};let mn=Infinity,mx=-Infinity;
+  pts.forEach(x=>{if(x.m==null)return;map[x.m]=(map[x.m]||0)+x.n;if(x.m<mn)mn=x.m;if(x.m>mx)mx=x.m;});
+  if(mn===Infinity)return[];
+  const out=[];let guard=0;
+  while(guard++<800){
+    let s=null;for(let m=mn;m<=mx;m+=step){if((map[m]||0)>0){s=m;break;}}
+    if(s===null)break;
+    let e=s;while((map[e]||0)>0){map[e]--;e+=step;}
+    // durée mini 2h : on étire la fin, et si ça déborde de la nuit on recule le début
+    if(e-s<GEN_MIN){ e=s+GEN_MIN; if(e>JOUR_FIN){ e=JOUR_FIN; s=Math.max(0,e-GEN_MIN); } }
+    out.push({s,e});
+  }
+  return out;
+}
+
+// Construit les créneaux « à pourvoir » d'un jour depuis les prévisions + les créneaux fixes.
+function genOpenJour(dk){
+  const out=[],p=PV.cache[dk];
+  if(p&&Array.isArray(p.creneaux)&&p.creneaux.length){
+    // besoin productif, poste par poste, au pas réel de la courbe (30 min, ou 15 min dès que dispo)
+    const step=curveStep(p.creneaux);
+    PV_POSTES.forEach(def=>{
+      const poste=pvPoste(def.cle);if(!poste)return;
+      const pts=p.creneaux.map(c=>({m:pvMin(c.heure),n:(c.staff&&c.staff[def.cle])||0})).filter(x=>x.m!=null&&x.n>0);
+      layerToShifts(pts,step).forEach(b=>out.push({id:uid(),poste:poste.id,s:b.s,e:b.e}));
+    });
+    // postes non suivis par les prévisions (Plonge, Sauce, Dessert…) : repli sur le besoin « jour »
+    const needs=calcNeeds(S.fc[dk]||{}),couverts=PV_POSTES.map(d=>pvPoste(d.cle)).filter(Boolean).map(p=>p.id);
+    getPostes().forEach(po=>{if(couverts.includes(po.id))return;const n=needs[po.id]||0;for(let i=0;i<n;i++)out.push({id:uid(),poste:po.id,s:12*60,e:23*60});});
+  }else{
+    // pas de prévision détaillée : besoin « jour » (CA ÷ ticket) en un bloc par personne
+    const needs=calcNeeds(S.fc[dk]||{});
+    getPostes().forEach(po=>{const n=needs[po.id]||0;for(let i=0;i<n;i++)out.push({id:uid(),poste:po.id,s:11*60+30,e:23*60});});
+  }
+  // créneaux fixes
+  const k=dowOf(dk);
+  getFixes().forEach(f=>{
+    if(f.jours!=='all'&&Array.isArray(f.jours)&&!f.jours.includes(k))return;
+    out.push({id:uid(),poste:f.poste,s:f.s,e:f.e,fixe:true,label:f.label});
+  });
+  return out;
+}
+
+// Pourvoir auto d'un seul jour, sans alerte — renvoie {done,left}.
+function autoFillOpenSilent(dk){
+  let done=0,left=0;const rest=[];
+  openSlots(dk).slice().sort((a,b)=>a.s-b.s).forEach(o=>{
+    const c=S.emps.map(e=>({e,ci:candInfo(e,dk,o)})).filter(x=>x.ci.ok).sort((a,b)=>a.ci.wh/a.e.heures-b.ci.wh/b.e.heures)[0];
+    if(c){setShifts(dk,c.e.id,[...shifts(dk,c.e.id),{s:o.s,e:o.e,poste:o.poste,...(o.fixe?{fixe:true}:{}),...(o.label?{label:o.label}:{})}]);done++;}
+    else{rest.push(o);left++;}
+  });
+  S.open[dk]=rest;return{done,left};
+}
+
+// Adapte les trames à la courbe des prévisions au pas réel (¼ h) : horaires + nombre, avec min 1 créneau par poste clé
+const GEN_POSTES_CLES=['moule','frite','bar','salle'];
+// Fenêtre "coup de feu" : place un créneau de durée `dur` là où la courbe demande le plus de monde (sinon centré sur le service)
+function rushWindow(dem,ws,we,dur,step){
+  if(we-ws<=dur)return {s:ws,e:we};
+  let best=null,bestV=-1;
+  for(let st=ws;st<=we-dur;st+=step){let v=0;for(const d of dem){if(d.m>=st&&d.m<st+dur)v+=d.n;}if(v>bestV){bestV=v;best=st;}}
+  if(bestV<=0)best=ws+Math.round((we-ws-dur)/2/15)*15;
+  return {s:best,e:best+dur};
+}
+// Créneaux du jour : par poste clé un créneau court (midi/soir, durées réglables) sur le coup de feu + renfort de la courbe ; les autres postes gardent la trame
+function genSlots(dk,J,useAdapt){
+  if(J.ferme)return [];
+  const trameSlots=agSlotsJour(dk,J);
+  const p=(PV.cache||{})[dk], hasC=!!useAdapt&&!!(p&&Array.isArray(p.creneaux)&&p.creneaux.length);
+  const a=AG(),coupure=+a.coupure||1020,step=hasC?curveStep(p.creneaux):30,out=[];
+  const DUR={midi:Math.round((+S.par.genMidiH||2)*60),soir:Math.round((+S.par.genSoirH||4)*60)};
+  const curveById={};if(hasC)PV_POSTES.forEach(def=>{const po=pvPoste(def.cle);if(po)curveById[po.id]=def.cle;});
+  const win=serv=>{const ss=trameSlots.filter(s=>serv==='midi'?s.s<coupure:s.s>=coupure);return ss.length?{s:Math.min(...ss.map(x=>x.s)),e:Math.max(...ss.map(x=>x.e))}:null;};
+  getPostes().forEach(po=>{const pid=po.id;if(!GEN_POSTES_CLES.includes(String(pid).trim().toLowerCase()))return;
+    ['midi','soir'].forEach(serv=>{
+      const w=win(serv);if(!w)return; // service fermé ce jour
+      const dur=Math.min(DUR[serv],w.e-w.s);
+      const cle=curveById[pid];
+      const dem=(hasC&&cle)?p.creneaux.map(c=>({m:pvMin(c.heure),n:(c.staff&&c.staff[cle])||0})).filter(x=>x.m!=null&&x.m>=w.s&&x.m<w.e):[];
+      const bw=rushWindow(dem,w.s,w.e,dur,15);
+      out.push({id:uid(),poste:pid,s:bw.s,e:bw.e}); // le créneau minimum (1) sur le coup de feu
+      if(hasC&&cle){const peak=dem.reduce((mx,x)=>Math.max(mx,x.n),0);for(let k=1;k<peak;k++)out.push({id:uid(),poste:pid,s:bw.s,e:bw.e});} // renfort : (pic-1) créneaux de même durée empilés sur le coup de feu
+    });
+  });
+  trameSlots.forEach(s=>{if(!GEN_POSTES_CLES.includes(String(s.poste).trim().toLowerCase()))out.push({id:uid(),poste:s.poste,s:s.s,e:s.e});}); // postes non clés (Plonge, Sauce…) : trame
+  return out;
+}
+// Générateur unique : charge les trames → affecte les équipiers → calcule le manque (heures + équipiers)
+async function genSemaine(){
+  if(!S.emps.length){alert("Aucun équipier actif.\n\nAjoute ton équipe"+(TEST_MODE?" (ou crée l'équipe de simulation)":"")+" avant de générer.");return;}
+  const useAdapt=true; // renfort courbe toujours automatique : max(1 par poste, ce que demande la courbe)
+  // on charge d'abord la prévision de la semaine (sinon le renfort retombe en silence sur le minimum)
+  pvInit();if(PV.user){try{await pvChargerSemaine(true);}catch(e){}}
+  const dks=days().map(iso);
+  const openDays=dks.filter(dk=>{const J=agJour(dk);return J.ouvert&&J.cov>0;});
+  if(!openDays.length){alert("⚡ Générer — rien à générer\n\nAucun couvert prévu sur les jours ouverts de cette semaine.\n\n1️⃣ Vérifie l'ouverture et les couverts dans l'onglet Prévisions (🤖)\n2️⃣ reviens cliquer sur ⚡ Générer.");return;}
+  const curveJours=openDays.filter(dk=>{const p=PV.cache[dk];return p&&Array.isArray(p.creneaux)&&p.creneaux.length;}).length;
+  if(curveJours===0){if(!confirm("⚠️ AUCUNE prévision n'est chargée pour cette semaine"+(PV.user?"":" (tu n'es pas connecté à l'appli Prévisions)")+".\n\nDu coup le générateur ne fera que le minimum (1 par poste, 4 au rush), sans renfort. Continuer quand même ?"))return;}
+  const quoi=openDays.map(dk=>fDay(new Date(dk+'T12:00'))).join(', ');
+  if(!confirm("⚡ Générer la semaine du "+fWk(MON)+" ?\n\nJours : "+quoi+"\n\n➡️ Pour chaque poste clé : un créneau minimum ("+(+S.par.genMidiH||2)+" h midi / "+(+S.par.genSoirH||4)+" h soir) sur le coup de feu, et DAVANTAGE si la courbe en demande plus, puis affectation des équipiers. Le planning de ces jours est RECRÉÉ.\n\nTu pourras tout annuler juste après avec ↺ Annuler.")) return;
+  // La version publiée de ces jours est gardée jusqu'à la validation (les équipiers continuent de la voir)
+  if(!S.pub)S.pub={};
+  openDays.forEach(dk=>{if(!S.pub[dk])S.pub[dk]=JSON.parse(JSON.stringify({plan:S.plan[dk]||{},open:S.open[dk]||[]}));});
+  agCreerTrames(false); // trame d'un niveau manquante : on la crée, sinon le service sortirait vide
+  // 1) Charger les trames (midi + soir selon le niveau du jour) + créneaux fixes
+  const slotsByDay={},jours={};
+  openDays.forEach(dk=>{
+    const J=agJour(dk);jours[dk]=J;
+    const k=dowOf(dk);
+    const sl=genSlots(dk,J,useAdapt);
+    getFixes().forEach(f=>{if(f.jours!=='all'&&Array.isArray(f.jours)&&!f.jours.includes(k))return;sl.push({id:uid(),poste:f.poste,s:f.s,e:f.e,fixe:true,label:f.label});});
+    slotsByDay[dk]=sl;
+  });
+  // 2) Affecter les équipiers disponibles (depuis zéro sur ces jours)
+  const R=agMoteur(slotsByDay,{},2500);
+  openDays.forEach(dk=>{
+    const fixeSig={};slotsByDay[dk].forEach(s=>{if(s.fixe)fixeSig[s.s+'|'+s.e+'|'+s.poste]=s.label||'';});
+    S.plan[dk]={};
+    Object.entries(R.np[dk]||{}).forEach(([eid,l])=>{if(l&&l.length)S.plan[dk][eid]=l.map(x=>{const sig=x.s+'|'+x.e+'|'+x.poste;return (sig in fixeSig)?{...x,fixe:true,...(fixeSig[sig]?{label:fixeSig[sig]}:{})}:x;});});
+    S.open[dk]=R.vides.filter(v=>v.dk===dk).map(v=>({id:uid(),poste:v.sl.poste,s:v.sl.s,e:v.sl.e,...(v.sl.fixe?{fixe:true}:{}),...(v.sl.label?{label:v.sl.label}:{})}));
+  });
+  // 3) Calcul du manque : heures et équipiers manquants
+  let manqueMin=0,manqueN=0,totalMin=0;
+  const parJour=openDays.map(dk=>{
+    slotsByDay[dk].forEach(s=>totalMin+=s.e-s.s);
+    const o=S.open[dk]||[], mh=o.reduce((s,x)=>s+(x.e-x.s),0);
+    manqueMin+=mh;manqueN+=o.length;
+    return{dk,n:o.length,h:mh/60};
+  });
+  const manqueH=manqueMin/60, eqManque=Math.ceil(manqueH/35);
+  // Capacité de l'équipe disponible cette semaine (équipiers actifs selon leurs dates de contrat)
+  const toISO=d=>{if(!d)return null;if(typeof d==='string')return d.slice(0,10);if(d&&d.toDate)return iso(d.toDate());try{return iso(new Date(d));}catch(e){return null;}};
+  const d0=openDays[0], d1=openDays[openDays.length-1];
+  const actifs=S.emps.filter(e=>{if(e.actif===false)return false;const cs=toISO(e.contractStart),ce=toISO(e.contractEnd);return (!cs||cs<=d1)&&(!ce||ce>=d0);});
+  const nbEq=actifs.length, capaH=actifs.reduce((s,e)=>s+(+e.heures||35),0), besoinH=totalMin/60;
+  S.genReport={totalH:besoinH,manqueH,manqueN,eqManque,parJour,adapt:useAdapt,curveJours,openJours:openDays.length,nbEq,capaH,besoinH,manqueEq:Math.max(0,Math.ceil((besoinH-capaH)/35)),ts:Date.now()};
+  S.brouillon=true;autoSave();renderPlanning();
+  const h1=n=>{const h=Math.floor(n),m=Math.round((n-h)*60);return h+' h'+(m?' '+String(m).padStart(2,'0'):'');};
+  let msg="⚡ Semaine générée (brouillon)\n\n• Trames chargées puis équipiers affectés automatiquement\n• Heures totales du planning : "+h1(totalMin/60)+"\n";
+  msg+=manqueN?("• ⚠️ Heures manquantes : "+h1(manqueH)+"  ("+manqueN+" créneaux à pourvoir)\n• 👥 Équipiers manquants (estimation) : ~"+eqManque+"  (heures manquantes ÷ 35 h)\n"):"• ✅ Tous les créneaux sont pourvus\n";
+  msg+="\n👉 Vérifie le planning, ajuste si besoin, puis ✅ Valider (ou ↺ Annuler).";
+  alert(msg);
+}
+function brSemaines(){return [...new Set(Object.keys(S.pub||{}).sort().map(dk=>fWk(monday(new Date(dk+'T12:00')))))];}
+function validerGen(){
+  const l=brSemaines();
+  if(l.length>1&&!confirm("Valider et publier "+l.length+" semaines en brouillon ?\n\n• "+l.join("\n• ")))return;
+  S.brouillon=false;S.genReport=null;S.pub={};autoSave();renderPlanning();alert("✅ Planning validé.\n\nIl est maintenant visible dans l'appli équipier.");
+}
+function annulerGen(){
+  const l=brSemaines(),dks=Object.keys(S.pub||{});
+  if(l.length>1&&!confirm("Annuler "+l.length+" semaines en brouillon ?\n\n• "+l.join("\n• ")))return;
+  dks.forEach(dk=>{S.plan[dk]=S.pub[dk].plan||{};S.open[dk]=S.pub[dk].open||[];});
+  S.brouillon=false;S.genReport=null;S.pub={};autoSave();renderPlanning();
+  alert(dks.length?"↺ Brouillon annulé — le planning d'avant a été rétabli.":"Rien à rétablir : ce brouillon date d'une ancienne version.\nTu peux régénérer ou ajuster à la main.");
+}
+
+// --- Éditeur de créneaux fixes (onglet Paramètres) ---
+function buildFixesList(){
+  const F=getFixes();
+  if(!F.length)return`<div style="font-size:12px;color:var(--muted);padding:6px 0">Aucun créneau fixe. Clique « ＋ Ajouter » ou « ↺ Valeurs par défaut ».</div>`;
+  const posteOpts=sel=>`<option value="*" ${sel==='*'?'selected':''}>Polyvalent (n'importe qui)</option>`+getPostes().map(p=>`<option value="${p.id}" ${sel===p.id?'selected':''}>${p.ico||''} ${p.id}</option>`).join('');
+  return F.map((f,i)=>`<div style="display:grid;grid-template-columns:1fr auto;gap:6px;align-items:center;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:var(--bg);margin-bottom:6px">
+    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+      <input value="${(f.label||'').replace(/"/g,'&quot;')}" placeholder="Libellé" onchange="fixSet(${i},'label',this.value)" style="flex:1;min-width:120px;padding:5px 7px;border:1px solid var(--blue-bg);border-radius:7px;font-size:12px;font-weight:700;color:var(--text);background:var(--surface)">
+      <select onchange="fixSet(${i},'poste',this.value)" class="tag-select" style="width:auto;padding:5px 6px;font-size:12px">${posteOpts(f.poste)}</select>
+      <input type="time" value="${m2hhmm(f.s)}" onchange="fixSet(${i},'s',hhmm2m(this.value))" style="width:92px;padding:4px;border:1px solid var(--blue-bg);border-radius:7px;font-size:12px;color:var(--text);background:var(--surface)">
+      <span style="color:var(--muted)">→</span>
+      <input type="time" value="${m2hhmm(f.e>=1440?f.e-1440:f.e)}" onchange="fixSet(${i},'e',hhmm2mFin(this.value))" style="width:92px;padding:4px;border:1px solid var(--blue-bg);border-radius:7px;font-size:12px;color:var(--text);background:var(--surface)">
+    </div>
+    <button onclick="fixDel(${i})" title="Supprimer" style="width:28px;height:28px;border-radius:7px;border:1px solid var(--border);background:var(--surface);color:var(--red);font-size:15px;cursor:pointer">×</button>
+    <div style="grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px;margin-top:2px">${DOW.map((j,d)=>{const on=f.jours==='all'||(Array.isArray(f.jours)&&f.jours.includes(d));return`<button onclick="fixJour(${i},${d})" style="padding:2px 7px;border-radius:6px;font-size:10px;font-weight:700;cursor:pointer;border:1px solid ${on?'var(--gold)':'var(--border)'};background:${on?'var(--gold)':'var(--surface)'};color:${on?'#111':'var(--muted)'}">${j}</button>`;}).join('')}<span style="font-size:10px;color:var(--muted);align-self:center;margin-left:4px">jours où ce créneau s'applique</span></div>
+  </div>`).join('');
+}
+function fixRefresh(){const el=document.getElementById('fixes-list');if(el)el.innerHTML=buildFixesList();}
+function fixSet(i,k,v){const F=getFixes();if(!F[i])return;if(k==='s'||k==='e')v=+v||0;if(k==='e'&&v<=F[i].s)v=F[i].s+30;F[i][k]=v;autoSave();if(k==='s'||k==='e'||k==='poste')fixRefresh();}
+function fixJour(i,d){const F=getFixes();if(!F[i])return;let j=F[i].jours;if(j==='all')j=[0,1,2,3,4,5,6];j=j.includes(d)?j.filter(x=>x!==d):[...j,d].sort((a,b)=>a-b);F[i].jours=(j.length===7)?'all':j;autoSave();fixRefresh();}
+function fixDel(i){const F=getFixes();F.splice(i,1);autoSave();fixRefresh();}
+function fixAdd(){getFixes().push({id:'f_'+uid(),label:'Nouveau créneau fixe',poste:'*',s:9*60,e:11*60,jours:'all'});autoSave();fixRefresh();}
+function fixReset(){if(!confirm("Remettre les créneaux fixes par défaut ?\n(2 ouvertures 9h–11h + 5 fermetures 22h30–00h)"))return;S.fixes=FIXES_DEFAUT();autoSave();fixRefresh();}
+function hhmm2mFin(v){const m=hhmm2m(v);return m===0?1440:m;} // 00:00 en fin = minuit = 1440
 
 // ═══════════════════════════════════
 // SHIFTS
@@ -1096,12 +2186,32 @@ function renderPlanning(){
       <div style="flex:1;text-align:center;min-width:110px"><div style="font-weight:700;font-size:13px;color:var(--text)">${fWk(MON)}</div></div>
       <button class="btn-sec" onclick="changeWeek(1)" style="font-size:17px;padding:6px 10px">›</button>
       <button class="btn-sec" onclick="goToday()" style="font-size:11px">Auj.</button>
+      ${moisPickerHtml()}
+      <button class="btn-sec" onclick="printPlanning()" style="font-size:12px" title="Imprimer la frise du jour affiché">🖨️ Jour</button>
+      <button class="btn-sec" onclick="printPlanningSemaine()" style="font-size:12px" title="Imprimer toutes les frises de la semaine">🖨️ Sem.</button>
       <button class="btn-sec" onclick="toggleZoom()" style="font-size:12px" title="Changer la taille du planning">${ZOOM==='fit'?'🔎 Agrandir':'🔍 Journée entière'}</button>
       <button class="btn-sec" onclick="openDispoTable()" style="font-size:12px">🗓️ Dispos</button>
       <button class="btn-sec" onclick="pickTrameAndApply()" style="font-size:12px;border-color:var(--gold);color:var(--orange)">📥 Trame</button>
       ${weekOpenCount()?`<button class="btn-pri" onclick="autoFillOpen()" style="background:linear-gradient(135deg,var(--gold),var(--amber))">⚡ Pourvoir auto (${weekOpenCount()})</button>`:''}
-      <button class="btn-pri" onclick="autoGen()">⚡ Générer</button>
+      <button class="btn-sec" onclick="showTab('agent')" title="Couverts, météo et niveaux (réglages du générateur)">📊 Prévisions</button>
+      <button class="btn-pri" onclick="genSemaine()" title="Charge les trames → affecte les équipiers → heures et équipiers manquants" style="background:linear-gradient(135deg,var(--gold),var(--amber));color:#111">⚡ Générer</button>
     </div>
+    ${S.brouillon?`<div class="card" style="padding:10px 12px;margin-bottom:8px;border-left:4px solid var(--gold)">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span style="font-size:13px;font-weight:800;color:var(--orange)">📝 Brouillon généré</span>
+        <span style="font-size:10px;color:var(--text-2);background:var(--surface-3);padding:2px 7px;border-radius:9px">${S.genReport&&S.genReport.adapt?'trames adaptées à la courbe ¼ h':'trames brutes'}</span>
+        <span style="flex:1;min-width:120px;font-size:11px;color:var(--text-2)">Invisible pour les équipiers tant que tu n'as pas validé${brSemaines().length?' · semaine du '+brSemaines().join(', '):''}. Vérifie, ajuste, puis valide.</span>
+        <button class="btn-pri" onclick="validerGen()" style="background:var(--green-deep)">✅ Valider</button>
+        <button class="btn-sec" onclick="annulerGen()" style="color:var(--red)">↺ Annuler</button>
+      </div>
+      ${S.genReport?(()=>{const g=S.genReport,h1=n=>{const h=Math.floor(n),m=Math.round((n-h)*60);return h+' h'+(m?' '+String(m).padStart(2,'0'):'');};return `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--surface-3);font-size:12px">
+        <div style="margin-bottom:4px"><b>Mode</b> : ${g.adapt?`renfort courbe sur <b>${g.curveJours}/${g.openJours}</b> jour(s)${g.curveJours<g.openJours?' <span style="color:var(--orange)">— les autres en minimum seul (prévision non chargée)</span>':''}`:'minimum seul (renfort courbe désactivé)'}</div>
+        <div style="margin-bottom:4px"><b>Capacité équipe</b> : ${g.nbEq||0} équipiers dispo · ${h1(g.capaH||0)}/sem &nbsp;—&nbsp; <b>Besoin</b> : ${h1(g.besoinH||0)}${(g.besoinH>g.capaH)?` → <span style="color:var(--red);font-weight:700">équipe trop petite d'environ ${g.manqueEq} équipier(s)</span>`:` → <span style="color:var(--green)">équipe suffisante en volume</span>`}</div>
+        ${g.manqueN?`<div style="color:var(--red);font-weight:700">⚠️ Manque sur la semaine : ${h1(g.manqueH)} à pourvoir · ${g.manqueN} créneau(x) · ~${g.eqManque} équipier(s) à recruter (÷ 35 h)</div>
+        <div style="color:var(--text-2);margin-top:3px">${g.parJour.filter(j=>j.n).map(j=>fDay(new Date(j.dk+'T12:00'))+' : '+h1(j.h)+' ('+j.n+')').join(' · ')}</div>`
+        :`<div style="color:var(--green)">✅ Tous les créneaux sont pourvus — aucun équipier manquant.</div>`}
+      </div>`;})():''}
+    </div>`:''}
     <div class="pills" style="margin-bottom:8px">${pills}</div>
     ${weekRecap()}
     <div class="fc-bar" style="margin-bottom:8px">
@@ -1115,11 +2225,54 @@ function renderPlanning(){
     </div>
     ${pvCarteJour(SEL)}
     <div class="hint" style="margin-bottom:8px">💡 <b>Créer</b>: ＋ ou clic piste &nbsp;·&nbsp; <b>Déplacer</b>: glisser centre &nbsp;· <b>Changer d'équipier</b>: glisser sur sa ligne, sur « 🟨 À pourvoir », ou « Donner à… » dans la semaine de l'équipier &nbsp;·&nbsp; <b>Redimensionner</b>: tirer les bords &nbsp;·&nbsp; <b>Poste</b>: cliquer le badge &nbsp;·&nbsp; <b>Supprimer</b>: × &nbsp;·&nbsp; <b>Semaine d'un équipier</b>: clic sur son nom</div>
-    ${buildTimeline(SEL)}`;
+    ${pvCourbeChart(SEL)}${buildTimeline(SEL)}`;
   if(ZOOM==='fit'&&!renderPlanning._fix){const m=document.getElementById('tl-main');if(m&&m.scrollWidth>m.clientWidth+2&&PX>0.8){renderPlanning._fix=true;renderPlanning();renderPlanning._fix=false;return;}}
   if(savedScroll>0)requestAnimationFrame(()=>{const m=document.getElementById('tl-main'),tp=document.getElementById('tl-top');if(m)m.scrollLeft=savedScroll;if(tp)tp.scrollLeft=savedScroll;});
 }
 
+// Graphe en courbe : besoin prévu (courbe des prévisions) vs nombre d'équipiers planifiés, calé sur les heures
+function pvCourbeChart(dk){
+  const p=(PV.cache||{})[dk], hasC=!!(p&&Array.isArray(p.creneaux)&&p.creneaux.length);
+  let mn=1e9,mx=-1e9;
+  S.emps.forEach(e=>shifts(dk,e.id).forEach(s=>{if(!s.fixe){mn=Math.min(mn,s.s);mx=Math.max(mx,s.e);}}));
+  const cs=hasC?curveStep(p.creneaux):30;
+  if(hasC)p.creneaux.forEach(c=>{const m=pvMin(c.heure);if(m!=null){mn=Math.min(mn,m);mx=Math.max(mx,m+cs);}});
+  if(mn>mx)return '';
+  mn=Math.floor(mn/60)*60;mx=Math.ceil(mx/60)*60;const span=Math.max(60,mx-mn);
+  const step=15,W=1000,H=120,padT=18,padB=22,padL=16,padR=6;
+  const bes=c=>{if(!c||!c.staff)return 0;if(+c.staff.total)return +c.staff.total;return ['marmites','friteuses','remplissage','salle','bar'].reduce((s,k)=>s+(+c.staff[k]||0),0);};
+  const times=[];for(let t=mn;t<=mx;t+=step)times.push(t);
+  const plan=times.map(t=>S.emps.filter(e=>shifts(dk,e.id).some(s=>!s.fixe&&s.s<=t&&s.e>t)).length);
+  const besoin=times.map(t=>{if(!hasC)return 0;let v=0;for(const c of p.creneaux){const m=pvMin(c.heure);if(m!=null&&t>=m&&t<m+cs){v=bes(c);break;}}return v;});
+  const maxV=Math.max(1,...plan,...besoin);
+  const X=t=>padL+((t-mn)/span)*(W-padL-padR), Y=v=>padT+(1-v/maxV)*(H-padT-padB);
+  const ptsStr=arr=>times.map((t,i)=>X(t).toFixed(1)+','+Y(arr[i]).toFixed(1)).join(' ');
+  const area='M'+X(mn).toFixed(1)+','+Y(0).toFixed(1)+' L'+times.map((t,i)=>X(t).toFixed(1)+','+Y(besoin[i]).toFixed(1)).join(' L')+' L'+X(mx).toFixed(1)+','+Y(0).toFixed(1)+' Z';
+  const caTot=hasC?p.creneaux.reduce((s,c)=>s+(+c.ca||0),0):0, couvTot=hasC?p.creneaux.reduce((s,c)=>s+(+c.arrivees||0),0):0;
+  const planAt=m=>S.emps.filter(e=>shifts(dk,e.id).some(s=>!s.fixe&&s.s<=m&&s.e>m)).length;
+  let hover='';
+  if(hasC)p.creneaux.forEach(c=>{const m=pvMin(c.heure);if(m==null)return;const x1=X(m),x2=X(m+cs);hover+='<rect x="'+x1.toFixed(1)+'" y="'+padT+'" width="'+Math.max(1,x2-x1).toFixed(1)+'" height="'+(H-padT-padB)+'" fill="transparent" style="cursor:help"><title>'+c.heure+'  ·  '+(+c.arrivees||0)+' couverts  ·  '+fNum(Math.round(+c.ca||0))+' €\nbesoin '+bes(c)+'  /  planifié '+planAt(Math.round(m+cs/2))+'</title></rect>';});
+  // Étiquettes couverts + CA par demi-heure, alignées sous la courbe
+  let labels='',li=0;
+  if(hasC)p.creneaux.forEach(c=>{const m=pvMin(c.heure),cv=+c.arrivees||0,caC=Math.round(+c.ca||0);if(m==null||(!cv&&!caC))return;const lp=(X(m+cs/2)/W*100).toFixed(2);const top=(li%2)*23;li++;
+    const tick=top?'<div style="position:absolute;left:'+lp+'%;top:0;width:1px;height:'+top+'px;background:var(--surface-3)"></div>':'';
+    labels+=tick+'<div style="position:absolute;left:'+lp+'%;top:'+top+'px;transform:translateX(-50%);text-align:center;line-height:1.1"><div style="color:#F59E0B;font-weight:800;font-size:10px">'+cv+'</div><div style="color:var(--green);font-size:9px;white-space:nowrap">'+fNum(caC)+'€</div></div>';});
+  let grid='';for(let h=Math.ceil(mn/60)*60;h<=mx;h+=60){const x=X(h);grid+='<line x1="'+x.toFixed(1)+'" y1="'+padT+'" x2="'+x.toFixed(1)+'" y2="'+(H-padB)+'" stroke="#2a3340" stroke-width="1"/><text x="'+x.toFixed(1)+'" y="'+(H-7)+'" font-size="10" fill="#8b97a7" text-anchor="middle">'+(h<1440?h/60+'h':'0h')+'</text>';}
+  let yl='';for(let v=0;v<=maxV;v++){const y=Y(v);yl+='<line x1="'+padL+'" y1="'+y.toFixed(1)+'" x2="'+(W-padR)+'" y2="'+y.toFixed(1)+'" stroke="#222a34" stroke-width="'+(v===0?1:0.5)+'"/><text x="2" y="'+(y+3).toFixed(1)+'" font-size="9" fill="#8b97a7">'+v+'</text>';}
+  return '<div class="card" style="padding:8px 10px;margin-bottom:8px">'
+    +'<div style="display:flex;gap:14px;align-items:center;font-size:11px;margin-bottom:4px;flex-wrap:wrap">'
+    +'<b style="color:var(--text-2)">📈 Besoin prévu vs planifié</b>'
+    +'<span style="color:#8B5CF6;font-weight:700">■ Besoin prévu</span><span style="color:#0EA5E9;font-weight:700">■ Planifié</span>'
+    +(hasC?'<span style="color:var(--text-2)">· <b style="color:var(--green)">'+fNum(Math.round(caTot))+' €</b> · <b>'+fNum(couvTot)+'</b> couverts prévus</span><span style="color:var(--muted);margin-left:auto">couverts (orange) · CA (vert) par ½ h · survole pour besoin/planifié</span>':'<span style="color:var(--muted)">pas de courbe de prévision pour ce jour</span>')+'</div>'
+    +'<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto;display:block">'
+    +yl+grid
+    +(hasC?'<path d="'+area+'" fill="#8B5CF6" opacity="0.13"/><polyline points="'+ptsStr(besoin)+'" fill="none" stroke="#8B5CF6" stroke-width="2.5" stroke-linejoin="round"/>':'')
+    +'<polyline points="'+ptsStr(plan)+'" fill="none" stroke="#0EA5E9" stroke-width="2.5" stroke-linejoin="round"/>'
+    +hover
+    +'</svg>'
+    +(hasC?'<div style="position:relative;height:52px;margin-top:1px"><div style="position:absolute;left:0;top:7px;font-size:8px;color:var(--muted)">👥<br>€</div>'+labels+'</div>':'')
+    +'</div>';
+}
 // ═══════════════════════════════════
 // TIMELINE
 // ═══════════════════════════════════
@@ -1224,6 +2377,7 @@ function buildBlocks(emp,shs,dk){
     const w=m2px(sh.e)-m2px(sh.s),narrow=w<110||BH<44,vNarrow=w<50;
     const poste=sh.poste||mainP(emp),ps=PS_[poste]||(PS_[getPostes()[0].id]||{});
     const pc=getPostes().find(p=>p.id===poste)||getPostes()[0];
+    const posteLbl=sh.fixe?('🔒 '+(sh.label||poste)):((pc.ico||'')+' '+poste);
     const hors=!inContract(emp,dk)||!isAvail(emp,dk,sh.s,sh.e);
     return`<div id="blk-${emp.id}-${idx}" data-blk="1" data-eid="${emp.id}" data-dk="${dk}" data-idx="${idx}"
       style="position:absolute;left:${m2px(sh.s)}px;width:${w}px;top:${bTop(L.lane[idx])}px;height:${BH}px;
@@ -1234,7 +2388,7 @@ function buildBlocks(emp,shs,dk){
         ${vNarrow?`<span style="font-size:9px;color:${ps.tx||'var(--gold)'};pointer-events:none">•</span>`:
         `<span data-t="bt" style="font-size:10px;font-weight:800;color:${ps.tx||'var(--gold)'};white-space:nowrap;line-height:1.3;pointer-events:none">${fT(sh.s)}–${fT(sh.e)}</span>
          ${!narrow?`<span data-t="bd" style="font-size:9px;color:${ps.tx||'var(--gold)'};opacity:.7;pointer-events:none">${fDur(sh.e-sh.s)}</span>`:''}
-         <span data-role="poste" style="padding:1px 6px;border-radius:8px;font-size:8px;font-weight:700;cursor:pointer;background:${ps.bd||'var(--blue-bg)'};color:${ps.tx||'var(--gold)'};margin-top:2px;white-space:nowrap">${pc.ico||''} ${poste}</span>`}
+         <span data-role="poste" style="padding:1px 6px;border-radius:8px;font-size:8px;font-weight:700;cursor:pointer;background:${sh.fixe?'#3b2f1a':ps.bd||'var(--blue-bg)'};color:${sh.fixe?'#f5c884':ps.tx||'var(--gold)'};margin-top:2px;white-space:nowrap">${posteLbl}</span>`}
       </div>
       <div data-role="right" style="position:absolute;right:0;top:0;bottom:0;width:12px;cursor:ew-resize;background:${ps.bd||'var(--blue-bg)'};border-radius:0 7px 7px 0;display:flex;align-items:center;justify-content:center;z-index:3"><span style="font-size:8px;color:${ps.tx||'var(--gold)'};pointer-events:none;user-select:none">⋮</span></div>
       <button data-role="del" style="position:absolute;top:-7px;right:-7px;width:17px;height:17px;border-radius:50%;border:1.5px solid ${ps.bd||'var(--blue-bg)'};background:var(--surface);color:var(--red);font-size:11px;display:flex;align-items:center;justify-content:center;padding:0;z-index:5;box-shadow:0 1px 3px rgba(0,0,0,.15)">×</button>
@@ -1303,65 +2457,170 @@ function printTableau(){
 // ═══════════════════════════════════
 function renderPosition(){
   const ds=days();if(!ds.map(iso).includes(SEL))SEL=iso(ds[0]);
-  const PS_=getPS(),needs=calcNeeds(S.fc[SEL]||{});
+  const PS_=getPS(), coupure=+AG().coupure||1020, postes=getPostes();
+  const CUISINE_IDS=['Moule','Sauce','Frite','Plonge'], SERVICE_IDS=['Salle','Bar','Dessert','Livraison'];
   const pills=ds.map(d=>{const dk=iso(d),sel=dk===SEL,we=isWE(d);
     return`<button class="pill${sel?' active':''}${!sel&&we?' we':''}" onclick="SEL='${dk}';renderPosition()"><span style="text-transform:capitalize">${fDay(d)}</span></button>`;}).join('');
-  function empsByPoste(poste){return S.emps.filter(e=>shifts(SEL,e.id).some(sh=>(sh.poste||mainP(e))===poste));}
-  function getHrs(eid,poste){const shs=shifts(SEL,eid).filter(sh=>(sh.poste||mainP(S.emps.find(e=>e.id===eid)||{}))===poste);return(shs.length?shs:shifts(SEL,eid)).map(sh=>fT(sh.s)+'–'+fT(sh.e)).join(' ');}
-  function slotHtml(poste,i){const emps=empsByPoste(poste),e=emps[i],ps=PS_[poste]||{};
-    return`<div style="border:1.5px solid ${ps.bd||'var(--blue-bg)'};border-radius:6px;padding:5px 7px;min-height:44px;background:${e?ps.bg||'var(--bg)':'var(--surface)'}">
-      <div style="font-size:9px;font-weight:700;color:${ps.dot||'var(--muted)'};text-transform:uppercase">${i===0?'Principal':i===1?'Équipier 2':'Renfort '+(i-1)}</div>
-      <div style="font-size:11px;font-weight:700;color:${e?ps.tx||'var(--text)':'var(--faint)'};min-height:15px;border-bottom:1px solid ${ps.bd||'var(--blue-bg)'};margin-top:1px">${e?e.prenom+' '+e.nom:''}</div>
-      <div style="font-size:9px;color:${ps.dot||'var(--muted)'};margin-top:2px;min-height:12px">${e?getHrs(e.id,poste):''}</div>
-    </div>`;}
-  function posteCard(p){const ps=PS_[p.id]||{},need=needs[p.id]||0,cnt=empsByPoste(p.id).length,slots=Math.max(2,need,cnt);
-    return`<div style="flex:1;border-radius:8px;overflow:hidden;box-shadow:0 1px 4px rgba(0,0,0,.08);min-width:100px">
-      <div style="padding:5px 9px;background:${ps.dot||'var(--surface-3)'};display:flex;align-items:center;gap:5px;color:var(--text)">
-        <span style="font-size:13px">${p.ico||'📌'}</span><span style="font-size:13px;font-weight:800;flex:1">${p.id}</span>
-        ${need?`<span style="font-size:9px;padding:1px 5px;border-radius:6px;background:rgba(255,255,255,.25);font-weight:700">${cnt}/${need}</span>`:''}
-      </div>
-      <div style="border:1.5px solid ${ps.bd||'var(--blue-bg)'};border-top:none;border-radius:0 0 8px 8px;padding:5px;background:var(--surface);display:flex;flex-direction:column;gap:4px">
-        ${Array.from({length:slots},(_,i)=>slotHtml(p.id,i)).join('')}
-      </div>
-    </div>`;}
-  const CUISINE_IDS=['Moule','Sauce','Frite','Plonge'];
-  const SERVICE_IDS=['Salle','Bar','Dessert','Livraison'];
-  const postes=getPostes();
-  const cuisineP=postes.filter(p=>CUISINE_IDS.includes(p.id));
-  const serviceP=postes.filter(p=>SERVICE_IDS.includes(p.id));
-  const autresP=postes.filter(p=>!CUISINE_IDS.includes(p.id)&&!SERVICE_IDS.includes(p.id));
   const fDate=new Date(SEL+'T12:00').toLocaleDateString('fr-FR',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
-  document.getElementById('tab-position').innerHTML=`
-    <div class="row" style="gap:8px;flex-wrap:wrap;justify-content:space-between;margin-bottom:8px">
-      <div><div style="font-size:17px;font-weight:800;color:var(--text)">📋 Plan de positionnement</div><div style="font-size:12px;color:var(--text-2);text-transform:capitalize">${fDate}</div></div>
-      <div class="row" style="gap:6px"><button class="btn-sec" onclick="changeWeek(-1)">‹</button><button class="btn-sec" onclick="changeWeek(1)">›</button><button class="btn-sec" onclick="goToday()">Auj.</button><button class="btn-pri" onclick="printPosition()">🖨️</button></div>
-    </div>
-    <div class="pills" style="margin-bottom:8px">${pills}</div>
-    <div id="pos-plan" class="card" style="padding:12px">
-      <div style="display:flex;align-items:stretch;gap:8px;margin-bottom:10px;padding-bottom:10px;border-bottom:2px solid var(--gold)">
-        <div style="background:linear-gradient(135deg,var(--gold),var(--gold));border-radius:9px;padding:10px 13px;color:var(--ink);min-width:100px;display:flex;flex-direction:column;justify-content:center">
-          <div style="font-size:20px;margin-bottom:2px">🫙</div><div style="font-weight:800;font-size:14px;line-height:1.2">La Marmite<br>Bleue</div>
-          <div style="font-size:8px;opacity:.7;margin-top:3px;text-transform:uppercase">${fDate}</div>
+  const caJ=+(S.fc[SEL]||{}).ca||0;
+  function plan(serv){
+    const inServ=sh=>serv==='midi'?sh.s<coupure:sh.s>=coupure;
+    const empsByPoste=poste=>S.emps.filter(e=>shifts(SEL,e.id).some(sh=>inServ(sh)&&(sh.poste||mainP(e))===poste));
+    const getHrs=(eid,poste)=>{const e=S.emps.find(x=>x.id===eid)||{};return shifts(SEL,eid).filter(sh=>inServ(sh)&&(sh.poste||mainP(e))===poste).map(sh=>fT(sh.s)+'–'+fT(sh.e)).join(' ');};
+    const slotHtml=(poste,i)=>{const emps=empsByPoste(poste),e=emps[i],ps=PS_[poste]||{};
+      return`<div style="border:1.5px solid ${ps.bd||'var(--blue-bg)'};border-radius:6px;padding:5px 7px;min-height:44px;background:${e?ps.bg||'var(--bg)':'var(--surface)'}">
+        <div style="font-size:9px;font-weight:700;color:${ps.dot||'var(--muted)'};text-transform:uppercase">${i===0?'Principal':i===1?'Équipier 2':'Renfort '+(i-1)}</div>
+        <div style="font-size:11px;font-weight:700;color:${e?ps.tx||'var(--text)':'var(--faint)'};min-height:15px;border-bottom:1px solid ${ps.bd||'var(--blue-bg)'};margin-top:1px">${e?e.prenom+' '+e.nom:''}</div>
+        <div style="font-size:9px;color:${ps.dot||'var(--muted)'};margin-top:2px;min-height:12px">${e?getHrs(e.id,poste):''}</div>
+      </div>`;};
+    const posteCard=p=>{const ps=PS_[p.id]||{},cnt=empsByPoste(p.id).length,slots=Math.max(2,cnt);
+      return`<div style="flex:1;border-radius:8px;overflow:hidden;box-shadow:0 1px 4px rgba(0,0,0,.08);min-width:100px">
+        <div style="padding:5px 9px;background:${ps.dot||'var(--surface-3)'};display:flex;align-items:center;gap:5px;color:var(--text)">
+          <span style="font-size:13px">${p.ico||'📌'}</span><span style="font-size:13px;font-weight:800;flex:1">${p.id}</span>
+          <span style="font-size:9px;padding:1px 5px;border-radius:6px;background:rgba(255,255,255,.25);font-weight:700">${cnt}</span>
         </div>
-        <div style="flex:1;display:grid;grid-template-columns:repeat(4,1fr);gap:6px">
-          ${[{l:'CA prévu',v:(+(S.fc[SEL]||{}).ca||0)?fNum(+(S.fc[SEL]||{}).ca)+'€':'—'},{l:'Transactions',v:getTrans(S.fc[SEL]||{})||'—'},{l:'Équipiers planifiés',v:S.emps.filter(e=>shifts(SEL,e.id).length>0).length},{l:'Shift',v:''}]
-            .map(({l,v})=>`<div style="border:1.5px solid var(--blue-bg);border-radius:8px;padding:7px"><div style="font-size:9px;color:var(--text-2);font-weight:600;margin-bottom:3px">${l}</div><div style="font-size:16px;font-weight:800;color:var(--text)">${v}</div></div>`).join('')}
+        <div style="border:1.5px solid ${ps.bd||'var(--blue-bg)'};border-top:none;border-radius:0 0 8px 8px;padding:5px;background:var(--surface);display:flex;flex-direction:column;gap:4px">
+          ${Array.from({length:slots},(_,i)=>slotHtml(p.id,i)).join('')}
+        </div>
+      </div>`;};
+    const cuisineP=postes.filter(p=>CUISINE_IDS.includes(p.id)&&empsByPoste(p.id).length);
+    const serviceP=postes.filter(p=>SERVICE_IDS.includes(p.id)&&empsByPoste(p.id).length);
+    const autresP=postes.filter(p=>!CUISINE_IDS.includes(p.id)&&!SERVICE_IDS.includes(p.id)&&empsByPoste(p.id).length);
+    const nbEq=S.emps.filter(e=>shifts(SEL,e.id).some(inServ)).length;
+    const lab=serv==='midi'?'☀️ Service du midi':'🌙 Service du soir';
+    const sect=(titre,arr)=>arr.length?`<div style="font-size:10px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;margin:4px 0;display:flex;align-items:center;gap:6px"><span style="flex:1;height:1px;background:var(--blue-bg)"></span>${titre}<span style="flex:1;height:1px;background:var(--blue-bg)"></span></div><div style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:8px">${arr.map(posteCard).join('')}</div>`:'';
+    if(!cuisineP.length&&!serviceP.length&&!autresP.length) return `<div id="pos-plan-${serv}" class="card" style="padding:14px;margin-bottom:10px;color:var(--muted)">${lab} — aucun équipier positionné.</div>`;
+    return`<div id="pos-plan-${serv}" class="print-page card" style="padding:12px;margin-bottom:10px">
+      <div style="display:flex;align-items:stretch;gap:8px;margin-bottom:10px;padding-bottom:10px;border-bottom:2px solid var(--gold)">
+        <div style="background:linear-gradient(135deg,var(--gold),var(--gold));border-radius:9px;padding:10px 13px;color:var(--ink);min-width:110px;display:flex;flex-direction:column;justify-content:center">
+          <div style="font-size:20px;margin-bottom:2px">🫙</div><div style="font-weight:800;font-size:14px;line-height:1.2">La Marmite<br>Bleue</div>
+          <div style="font-size:8px;opacity:.75;margin-top:3px;text-transform:uppercase">${fDate}</div>
+        </div>
+        <div style="flex:1;display:grid;grid-template-columns:repeat(3,1fr);gap:6px">
+          ${[{l:'Service',v:lab},{l:'CA prévu (jour)',v:caJ?fNum(caJ)+'€':'—'},{l:'Équipiers',v:nbEq}].map(({l,v})=>`<div style="border:1.5px solid var(--blue-bg);border-radius:8px;padding:7px"><div style="font-size:9px;color:var(--text-2);font-weight:600;margin-bottom:3px">${l}</div><div style="font-size:15px;font-weight:800;color:var(--text)">${v}</div></div>`).join('')}
         </div>
       </div>
-      ${cuisineP.length?`<div style="font-size:10px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;margin:4px 0;display:flex;align-items:center;gap:6px"><span style="flex:1;height:1px;background:var(--blue-bg)"></span>🍳 Cuisine<span style="flex:1;height:1px;background:var(--blue-bg)"></span></div><div style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:8px">${cuisineP.map(posteCard).join('')}</div>`:''}
-      ${serviceP.length?`<div style="font-size:10px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;margin:4px 0;display:flex;align-items:center;gap:6px"><span style="flex:1;height:1px;background:var(--blue-bg)"></span>🍽️ Service<span style="flex:1;height:1px;background:var(--blue-bg)"></span></div><div style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:8px">${serviceP.map(posteCard).join('')}</div>`:''}
-      ${autresP.length?`<div style="font-size:10px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.8px;margin:4px 0;display:flex;align-items:center;gap:6px"><span style="flex:1;height:1px;background:var(--blue-bg)"></span>Autres<span style="flex:1;height:1px;background:var(--blue-bg)"></span></div><div style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:8px">${autresP.map(posteCard).join('')}</div>`:''}
+      ${sect('🍳 Cuisine',cuisineP)}${sect('🍽️ Service',serviceP)}${sect('Autres',autresP)}
       <div style="display:grid;grid-template-columns:1fr 1fr 1.1fr;gap:8px;padding-top:8px;border-top:1px solid var(--blue-bg)">
         ${['📋 Remarques service','⚠️ Points d\'attention'].map(t=>`<div style="border:1.5px solid var(--blue-bg);border-radius:8px;padding:8px"><div style="font-size:11px;font-weight:700;color:var(--text);margin-bottom:5px">${t}</div>${[1,2,3].map(()=>'<div style="border-bottom:1px solid var(--border);height:18px;margin-bottom:3px"></div>').join('')}</div>`).join('')}
         <div style="border:1.5px solid var(--blue-bg);border-radius:8px;padding:8px;background:var(--bg)">
-          <div style="font-size:11px;font-weight:700;color:var(--gold);margin-bottom:5px">👤 Responsable</div>
+          <div style="font-size:11px;font-weight:700;color:var(--gold);margin-bottom:5px">👤 Responsable ${serv==='midi'?'midi':'soir'}</div>
           <div style="font-size:9px;color:var(--muted)">Nom</div><div style="border-bottom:1px solid var(--blue-bg);height:18px;margin-bottom:4px"></div>
-          <div style="display:flex;gap:8px"><div style="flex:1"><div style="font-size:9px;color:var(--muted)">Date</div><div style="border-bottom:1px solid var(--blue-bg);height:18px"></div></div><div style="flex:1"><div style="font-size:9px;color:var(--muted)">Shift</div><div style="border-bottom:1px solid var(--blue-bg);height:18px"></div></div></div>
+          <div style="display:flex;gap:8px"><div style="flex:1"><div style="font-size:9px;color:var(--muted)">Date</div><div style="border-bottom:1px solid var(--blue-bg);height:18px"></div></div></div>
         </div>
       </div>
     </div>`;
+  }
+  document.getElementById('tab-position').innerHTML=`
+    <div class="row" style="gap:8px;flex-wrap:wrap;justify-content:space-between;margin-bottom:8px">
+      <div><div style="font-size:17px;font-weight:800;color:var(--text)">📋 Plan de positionnement</div><div style="font-size:12px;color:var(--text-2);text-transform:capitalize">${fDate}</div></div>
+      <div class="row" style="gap:6px"><button class="btn-sec" onclick="changeWeek(-1)">‹</button><button class="btn-sec" onclick="changeWeek(1)">›</button><button class="btn-sec" onclick="goToday()">Auj.</button>${moisPickerHtml()}<button class="btn-pri" onclick="printPosition('midi')">🖨️ Midi</button><button class="btn-pri" onclick="printPosition('soir')">🖨️ Soir</button></div>
+    </div>
+    <div class="pills" style="margin-bottom:8px">${pills}</div>
+    ${plan('midi')}
+    ${plan('soir')}`;
 }
-function printPosition(){const p=document.getElementById('pos-plan');if(!p)return;doPrint(`<div class="print-page">${p.outerHTML}</div>`);}
+function printPosition(serv){const p=document.getElementById('pos-plan-'+(serv||'midi'));if(!p){alert('Rien à imprimer pour ce service.');return;}doPrint(`<style>@page{margin:8mm}</style><div class="print-page">${p.outerHTML}</div>`);}
+// Frise horaire imprimable d'un jour (liste des équipiers + barres), mise à l'échelle pour tenir sur une page paysage
+// Couleurs claires pour l'impression (fond blanc)
+const PRINT_COL={blue:['#dbeafe','#2563eb','#1e3a8a'],orange:['#ffedd5','#ea580c','#7c2d12'],purple:['#ede9fe','#7c3aed','#4c1d95'],green:['#dcfce7','#16a34a','#14532d'],red:['#ffe4e6','#e11d48','#881337'],teal:['#ccfbf1','#0d9488','#134e4a'],yellow:['#fef9c3','#ca8a04','#713f12'],pink:['#fce7f3','#db2777','#831843'],indigo:['#e0e7ff','#4f46e5','#312e81'],cyan:['#cffafe','#0891b2','#164e63'],slate:['#e2e8f0','#475569','#1e293b'],lime:['#ecfccb','#65a30d','#365314']};
+const PRINT_CSS='<style>@page{size:A4 landscape;margin:8mm}'
+ +'.print-page{page-break-after:always;font-family:Arial,sans-serif;color:#1a2230}'
+ +'.pltitle{font-size:15px;font-weight:800;margin:0 0 6px;text-transform:capitalize}'
+ +'.pllg{display:inline-block;border:1px solid;border-radius:3px;padding:0 5px;font-size:8px;margin:0 4px 6px 0;line-height:15px}'
+ +'.plgrid{border:1px solid #cbd5e1;font-size:9px}'
+ +'.plr{display:flex;align-items:stretch;border-top:1px solid #e2e8f0;height:24px}'
+ +'.plhd{height:20px;background:#f0f9ff;border-top:none}'
+ +'.pln{width:140px;flex:0 0 140px;padding:0 6px;font-weight:600;color:#1e293b;border-right:1px solid #cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:9px;display:flex;align-items:center}'
+ +'.plb{position:relative;flex:1 1 auto}'
+ +'.plt{position:absolute;top:4px;font-size:8px;color:#64748b}'
+ +'.plstaff{height:15px;background:#f8fafc}'
+ +'.plstaff .pln{font-size:8px;color:#475569;font-weight:600}'
+ +'.plsn{position:absolute;top:2px;font-size:9px;font-weight:700;color:#0c4a6e;transform:translateX(-50%)}'
+ +'.plbar{position:absolute;top:3px;height:18px;border:1px solid;border-radius:3px;padding:0 4px;font-size:8px;line-height:16px;white-space:nowrap;overflow:hidden;display:flex;align-items:center;gap:4px;-webkit-print-color-adjust:exact;print-color-adjust:exact}'
+ +'.plbar b{font-weight:700;font-size:8.2px}'
+ +'.plh{opacity:.72;font-weight:500}'
+ +'.plopen .pln{color:#92400e}'
+ +'.plstats{display:flex;gap:10px;margin:4px 0 9px;flex-wrap:nowrap}'
+ +'.plst{border:1px solid #cbd5e1;border-radius:5px;overflow:hidden;font-size:9px;flex:1 1 0;max-width:260px}'
+ +'.plst h4{margin:0;background:#0c4a6e;color:#fff;font-size:9.5px;padding:3px 8px;font-weight:700}'
+ +'.plmid h4{background:#155e75}'
+ +'.plst table{width:100%;border-collapse:collapse}'
+ +'.plst td{border-top:1px solid #eef2f7;padding:2px 8px}'
+ +'.plst td.v{text-align:right;font-weight:700}'
+ +'.prodko{color:#dc2626}.prodok{color:#16a34a}'
+ +'</style>';
+// Grille d'impression propre : équipiers en lignes, heures en colonnes, barres fines avec le poste écrit dedans
+function friseImprimable(dk){
+  const fDate=new Date(dk+'T12:00').toLocaleDateString('fr-FR',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+  const fc=S.fc[dk]||{}, ca=+fc.ca||0;
+  const postes=getPostes(), pColor={}, pIco={};
+  postes.forEach(p=>{pColor[p.id]=PRINT_COL[p.color]||PRINT_COL.slate;pIco[p.id]=p.ico||'';});
+  const colOf=id=>pColor[id]||PRINT_COL.slate;
+  const emps=S.emps.filter(e=>e.actif!==false&&shifts(dk,e.id).length).map(e=>({nom:(e.prenom+' '+e.nom).trim(),sh:shifts(dk,e.id).slice().sort((a,b)=>a.s-b.s),emp:e}));
+  emps.sort((a,b)=>a.nom.localeCompare(b.nom,'fr',{numeric:true}));
+  const opens=openSlots(dk).slice().sort((a,b)=>a.s-b.s);
+  let mn=1e9,mx=-1e9;
+  emps.forEach(r=>r.sh.forEach(s=>{mn=Math.min(mn,s.s);mx=Math.max(mx,s.e);}));
+  opens.forEach(s=>{mn=Math.min(mn,s.s);mx=Math.max(mx,s.e);});
+  if(mn>mx){mn=TL_S;mx=TL_E;}
+  mn=Math.max(TL_S,Math.floor(mn/60)*60); mx=Math.min(TL_E,Math.ceil(mx/60)*60);
+  if(mx-mn<120)mx=Math.min(TL_E,mn+120);
+  const span=mx-mn, TW=850, ppm=TW/span, NW=140, bodyW=NW+TW;
+  const hm=m=>{m=Math.round(m);const h=Math.floor(m/60),x=m%60;return x?h+'h'+String(x).padStart(2,'0'):h+'h';};
+  const gridBg='repeating-linear-gradient(90deg,#e8edf3 0,#e8edf3 1px,transparent 1px,transparent '+(60*ppm)+'px)';
+  const barHtml=(s,emp)=>{
+    const left=(s.s-mn)*ppm, wdt=Math.max(6,(s.e-s.s)*ppm);
+    const pid=s.poste||(emp?mainP(emp):'')||'';
+    const c=colOf(pid), showT=wdt>=66, showLab=wdt>=30;
+    const inner=showLab?('<b>'+(pIco[pid]||'')+' '+pid+'</b>'+(showT?'<span class="plh">'+hm(s.s)+'–'+hm(s.e)+'</span>':'')):(pIco[pid]||'·');
+    return '<div class="plbar" style="left:'+left+'px;width:'+wdt+'px;background:'+c[0]+';border-color:'+c[1]+';color:'+c[2]+'">'+inner+'</div>';
+  };
+  let head='<div class="plr plhd"><div class="pln"></div><div class="plb">';
+  for(let h=mn;h<=mx;h+=60){head+='<span class="plt" style="left:'+((h-mn)*ppm)+'px">'+hm(h)+'</span>';}
+  head+='</div></div>';
+  // Ligne effectif par heure : nombre d'équipiers planifiés sur chaque heure
+  let staff='<div class="plr plstaff"><div class="pln">👥 par heure</div><div class="plb">';
+  for(let h=mn;h<mx;h+=60){const n=emps.filter(r=>r.sh.some(s=>s.s<h+60&&s.e>h)).length;staff+='<span class="plsn" style="left:'+((h-mn)*ppm+30*ppm)+'px">'+n+'</span>';}
+  staff+='</div></div>';
+  let rows='';
+  emps.forEach(r=>{let bars='';r.sh.forEach(s=>bars+=barHtml(s,r.emp));rows+='<div class="plr"><div class="pln">'+r.nom+'</div><div class="plb" style="background:'+gridBg+'">'+bars+'</div></div>';});
+  opens.forEach(s=>{rows+='<div class="plr plopen"><div class="pln">🟨 À pourvoir</div><div class="plb" style="background:'+gridBg+'">'+barHtml(s,null)+'</div></div>';});
+  const used=[...new Set([].concat(...emps.map(r=>r.sh.map(s=>s.poste||mainP(r.emp))),opens.map(s=>s.poste)).filter(Boolean))];
+  const legend=used.map(id=>{const c=colOf(id);return '<span class="pllg" style="background:'+c[0]+';border-color:'+c[1]+';color:'+c[2]+'">'+(pIco[id]||'')+' '+id+'</span>';}).join('');
+  // Statistiques du jour : midi / journée / soir (heures + productivité)
+  const J=agJour(dk)||{}, coupure=(+AG().coupure||1020), prodMin=+AG().prodMin||0, tv=agTv();
+  let hM=0,hS=0; const eM=new Set(),eS=new Set();
+  emps.forEach(r=>r.sh.forEach(s=>{const m1=Math.max(0,Math.min(s.e,coupure)-s.s),m2=Math.max(0,s.e-Math.max(s.s,coupure));hM+=m1;hS+=m2;if(m1>0)eM.add(r.emp.id);if(m2>0)eS.add(r.emp.id);}));
+  const hJ=hM+hS;
+  const hDur=t=>{const h=Math.floor(t/60),m=Math.round(t%60);return h+' h'+(m?' '+String(m).padStart(2,'0'):'');};
+  const prodCell=(ca2,t)=>{if(!t)return '<td class="v">—</td>';const p=Math.round(ca2/tv/(t/60)),cls=prodMin&&p<prodMin?'prodko':(prodMin?'prodok':'');return '<td class="v '+cls+'">'+fNum(p)+' € HT/h</td>';};
+  const stBlock=(cls,titre,couv2,ca2,t,nbEq)=>'<div class="plst '+cls+'"><h4>'+titre+'</h4><table>'
+    +'<tr><td>Couverts</td><td class="v">'+fNum(couv2)+'</td></tr>'
+    +'<tr><td>CA TTC</td><td class="v">'+fNum(ca2)+' €</td></tr>'
+    +'<tr><td>Heures</td><td class="v">'+hDur(t)+'</td></tr>'
+    +'<tr><td>Productivité</td>'+prodCell(ca2,t)+'</tr>'
+    +'<tr><td>Équipiers</td><td class="v">'+nbEq+'</td></tr></table></div>';
+  const stats='<div class="plstats">'
+    +stBlock('','🥣 Midi',J.midi||0,Math.round(J.caM||0),hM,eM.size)
+    +stBlock('plmid','📊 Journée',J.cov||0,Math.round(J.ca||0),hJ,new Set([...eM,...eS]).size)
+    +stBlock('','🌙 Soir',J.soir||0,Math.round(J.caS||0),hS,eS.size)+'</div>';
+  return '<div class="print-page"><div class="pltitle">🗓️ Planning — '+fDate+(ca?' · CA prévu '+fNum(ca)+' €':'')+'</div>'
+    +(legend?'<div style="margin-bottom:6px">'+legend+'</div>':'')
+    +stats
+    +'<div class="plgrid" style="width:'+bodyW+'px">'+head+staff+rows+'</div></div>';
+}
+// Imprimer la grille du jour affiché
+function printPlanning(){
+  if(!S.emps.some(e=>shifts(SEL,e.id).length)&&!openSlots(SEL).length){alert('Aucun planning sur ce jour.');return;}
+  doPrint(PRINT_CSS+friseImprimable(SEL));
+}
+// Imprimer toute la semaine (une page par jour planifié)
+function printPlanningSemaine(){
+  const jours=days().map(iso).filter(dk=>S.emps.some(e=>shifts(dk,e.id).length)||openSlots(dk).length);
+  if(!jours.length){alert('Aucun planning à imprimer sur cette semaine.');return;}
+  doPrint(PRINT_CSS+jours.map(friseImprimable).join(''));
+}
 
 // ═══════════════════════════════════
 // MODULE RH
@@ -1653,6 +2912,7 @@ function saveEmp(){
   if(!mPostes.length){alert('Sélectionnez au moins un poste.');return;}
   const heures=+document.getElementById('mh').value||35;
   const name=nom?`${prenom} ${nom}`:prenom;
+  if(editEmp&&agEstSim(editEmp.id)){simUpdate(editEmp.id,{prenom,nom,postes:[...mPostes],heures});closeModal();showTab(curTab);return;}
   if(editEmp?.id){
     // update existing employee
     const existing=editEmp;
@@ -1680,6 +2940,7 @@ function saveEmp(){
   closeModal();
 }
 function delEmp(id){
+  if(agBloqueSim(id))return;
   if(!confirm('Supprimer cet employé ? (aussi dans la pointeuse)'))return;
   db.collection('employees').doc(id).update({active:false})
     .catch(e=>alert('Erreur suppression: '+e.message));
@@ -1694,7 +2955,7 @@ function renderExport(){
   let html=`<div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px">
     <div><div style="font-size:17px;font-weight:800;color:var(--text)">📄 Export Planning</div><div style="font-size:12px;color:var(--text-2)">${fWk(MON)}</div></div>
     <div class="row" style="gap:6px;flex-wrap:wrap">
-      <button class="btn-sec" onclick="changeWeek(-1)">‹</button><button class="btn-sec" onclick="changeWeek(1)">›</button>
+      <button class="btn-sec" onclick="changeWeek(-1)">‹</button><button class="btn-sec" onclick="changeWeek(1)">›</button>${moisPickerHtml()}
       <button class="btn-pri" onclick="printAll()">🖨️ Tout</button>
     </div>
   </div>`;
@@ -1755,6 +3016,25 @@ function renderParams(){
         <input type="number" value="${p[k]||0}" min="1" id="pr-${k}" style="width:66px;padding:5px 7px;border:1px solid var(--blue-bg);border-radius:7px;font-size:14px;font-weight:700;text-align:center;color:var(--text);outline:none">
       </div>`).join('')}
       <button id="spb" class="btn-pri" onclick="saveParams()" style="width:100%;padding:10px;font-size:14px;border-radius:9px;margin-top:4px">💾 Enregistrer</button>
+    </div>
+    <div class="card" style="padding:16px;margin-bottom:10px">
+      <div style="font-size:15px;font-weight:800;color:var(--text);margin-bottom:3px">⚡ Générateur de semaine</div>
+      <div style="font-size:11px;color:var(--muted);margin-bottom:10px">Bouton <b>⚡ Générer</b> en haut du Planning. Chemin : <b>Prévisions → création des créneaux → pourvoir auto</b>.</div>
+      <div style="background:var(--bg);border:1px solid var(--gold);border-radius:8px;padding:10px 12px;font-size:11px;color:var(--text);line-height:1.6;margin-bottom:12px">
+        <b>Comment ça marche :</b><br>
+        1️⃣ <b>Besoin productif</b> = courbe de besoin de l'appli Prévisions (par poste). Le générateur suit le pas de la courbe (30 min aujourd'hui, 15 min dès que les Prévisions le fourniront) et respecte une <b>durée mini de 2h</b> par créneau. Plus de monde aux pics midi/soir, moins au creux.<br>
+        2️⃣ <b>Créneaux fixes</b> ci-dessous (ouvertures / fermetures) : besoin <b>obligatoire mais non productif</b> (non compté dans le €/h ni dans le besoin prévu).<br>
+        3️⃣ <b>⚡ Pourvoir auto</b> : place les équipiers disponibles, qualifiés et dans les règles légales (repos, 48 h, dépassement de contrat).<br>
+        ➡️ Le résultat est un <b>brouillon</b> : tu vérifies, ajustes, puis ✅ Valider ou ↺ Annuler. Les équipiers ne le voient dans leur appli qu'après ✅ Valider (avant, ils gardent l'ancien planning).<br>
+        <span style="color:var(--muted)">Un jour est généré s'il a une prévision enregistrée ou un CA saisi. Sans historique (1ʳᵉ année), tout repose sur tes prévisions — c'est ton seul travail d'entrée.</span>
+      </div>
+      <div style="font-size:13px;font-weight:800;color:var(--text);margin-bottom:3px">🔒 Créneaux fixes (ouvertures / fermetures)</div>
+      <div style="font-size:11px;color:var(--muted);margin-bottom:10px">Besoins obligatoires ajoutés à chaque génération. Libellé libre, poste (ou « Polyvalent »), horaire, et jours concernés. Par défaut : <b>2 ouvertures 9h–11h</b> et <b>5 fermetures 22h30–00h</b> (cuisine, salle, bar, plonge, terrasse).</div>
+      <div id="fixes-list">${buildFixesList()}</div>
+      <div class="row" style="gap:8px;margin-top:8px">
+        <button onclick="fixAdd()" style="flex:1;padding:9px;border-radius:9px;background:var(--bg);border:2px dashed var(--blue-bg);color:var(--gold);font-size:13px;font-weight:700;cursor:pointer">＋ Ajouter un créneau fixe</button>
+        <button onclick="fixReset()" class="btn-sec" style="font-size:12px;color:var(--text-2)">↺ Valeurs par défaut</button>
+      </div>
     </div>
     ${pvCarteParams()}
     ${dispoRuleCard()}
@@ -2228,6 +3508,7 @@ function saveIdentite(empId){
   const prenom=(document.getElementById('rh-prenom').value||'').trim();
   const nom=(document.getElementById('rh-nom').value||'').trim();
   if(!prenom||!nom){alert('Prénom et Nom requis.');return;}
+  if(agEstSim(empId)){simUpdate(empId,{prenom,nom});closeModal();showTab(curTab);return;}
   const phone=document.getElementById('rh-phone').value.trim();
   const email=document.getElementById('rh-email').value.trim();
   const address=document.getElementById('rh-address').value.trim();
@@ -2243,6 +3524,7 @@ function saveIdentite(empId){
 function saveContrat(empId){
   const contractType=document.getElementById('rh-ctype').value;
   const contractHours=+document.getElementById('mh').value||35;
+  if(agEstSim(empId)){const csV=document.getElementById('rh-cstart').value,ceV=document.getElementById('rh-cend')?.value;simUpdate(empId,{postes:[...mPostes],heures:contractHours,type:contractType,debut:csV||null,fin:(contractType==='CDD'&&ceV)?ceV:null});closeModal();showTab(curTab);return;}
   const grossSalary=+document.getElementById('rh-salary').value||null;
   const csVal=document.getElementById('rh-cstart').value;
   const ceVal=document.getElementById('rh-cend')?.value;
@@ -2401,6 +3683,7 @@ function saveDispo(empId){
     dispoH[j.k]=mergeRanges(rs);
   }
   const dispoNotes=document.getElementById('rh-dispo-notes')?.value||'';
+  if(agEstSim(empId)){simUpdate(empId,{dispoH});_tmpDispoH=null;closeModal();showTab(curTab);return;}
   db.collection('employees').doc(empId).update({dispoH,dispoNotes})
     .then(()=>{_tmpDispoH=null;closeModal();renderRH();})
     .catch(e=>alert('Erreur: '+e.message));
@@ -2886,7 +4169,7 @@ function autoFillOpen(onlyDk){
     const rest=[];
     openSlots(dk).slice().sort((a,b)=>a.s-b.s).forEach(o=>{
       const c=S.emps.map(e=>({e,ci:candInfo(e,dk,o)})).filter(x=>x.ci.ok).sort((a,b)=>a.ci.wh/a.e.heures-b.ci.wh/b.e.heures)[0];
-      if(c){setShifts(dk,c.e.id,[...shifts(dk,c.e.id),{s:o.s,e:o.e,poste:o.poste}]);done++;}else{rest.push(o);left++;}
+      if(c){setShifts(dk,c.e.id,[...shifts(dk,c.e.id),{s:o.s,e:o.e,poste:o.poste,...(o.fixe?{fixe:true}:{}),...(o.label?{label:o.label}:{})}]);done++;}else{rest.push(o);left++;}
     });
     S.open[dk]=rest;
   });

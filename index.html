@@ -221,7 +221,7 @@ a{color:var(--gold)}
       <div style="font-size:9px;opacity:.7;letter-spacing:.8px">PLANIFICATION DU PERSONNEL</div>
     </div>
     <div style="display:flex;align-items:center;gap:8px">
-      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.31/12/2026 12:39</div>
+      <div style="font-size:9px;opacity:.55;white-space:nowrap">v.31/12/2026 16:00</div>
       <div id="sync-dot" style="width:8px;height:8px;border-radius:50%;background:var(--gold);transition:background .3s" title="Sync Firebase"></div>
     </div>
   </div>
@@ -509,7 +509,7 @@ function pvInit(){
     PV.auth=PV.app.auth();PV.db=PV.app.firestore();
     PV.auth.onAuthStateChanged(u=>{
       PV.user=u||null;PV.statut=u?'ok':'off';PV.semaines={};
-      if(curTab==='planning')renderPlanning();
+      if(curTab==='planning'||curTab==='agent')refreshTab();
       if(curTab==='params')renderParams();
     });
   }catch(e){console.error('Liaison Prévisions :',e);PV.statut='err';PV.erreur='Initialisation impossible';}
@@ -533,7 +533,7 @@ async function pvChargerSemaine(force){
     console.error('Lecture prévisions :',e);PV.semaines[k]='erreur';PV.statut='err'; // pas de nouvel essai automatique (évite une boucle) : bouton Recharger dans Params
     PV.erreur=e&&e.code==='permission-denied'?'Accès refusé (règles Firestore de l\'appli Prévisions)':'Lecture impossible (internet ?)';
   }
-  if(curTab==='planning')renderPlanning();
+  if(curTab==='planning'||curTab==='agent')refreshTab();
 }
 // CA du jour = prévision, sauf si un CA a été tapé à la main (source « manuel »)
 function pvAppliquerCA(){
@@ -541,7 +541,9 @@ function pvAppliquerCA(){
   days().forEach(d=>{
     const dk=iso(d),p=PV.cache[dk];if(!p||!p.caMoy)return;
     const f=S.fc[dk]||{};
-    if(f.ca&&f.source!=='prevision')return;
+    // Ton chiffre tapé à la main est gardé s'il est PLUS RÉCENT que la prévision enregistrée ;
+    // une prévision ré-enregistrée après (ou un chiffre de simulation) est remplacée par la prévision.
+    if(f.ca&&f.source==='manuel'&&+f.t&&+f.t>(+p.enregistreLe||0))return;
     const ca=Math.round(p.caMoy),tm=+p.pm||S.par.ticketMoyen||25;
     if(+f.ca!==ca||+f.ticketMoyen!==tm||f.source!=='prevision'){S.fc[dk]={ca,ticketMoyen:tm,source:'prevision'};change=true;}
   });
@@ -550,7 +552,7 @@ function pvAppliquerCA(){
 function pvUtiliser(dk){
   const p=PV.cache[dk];if(!p)return;
   S.fc[dk]={ca:Math.round(p.caMoy),ticketMoyen:+p.pm||S.par.ticketMoyen||25,source:'prevision'};
-  autoSave();renderPlanning();
+  autoSave();refreshTab();
 }
 // Personnes planifiées sur un créneau [deb, deb+30 min[ (option : sur un poste)
 function pvPlanifies(dk,deb,posteId){
@@ -791,7 +793,7 @@ function agSetMeteo(dk,v){if(!S.agMeteo)S.agMeteo={};if(v)S.agMeteo[dk]=v;else d
 function agSetNiv(dk,serv,v){if(!S.agNiv)S.agNiv={};const o=S.agNiv[dk]||{};if(v)o[serv]=v;else delete o[serv];S.agNiv[dk]=o;autoSave();renderAgent();}
 function agSetCouverts(dk,v){
   const n=Math.max(0,Math.round(+v||0)),f=S.fc[dk]||{},tm=+f.ticketMoyen||+S.par.ticketMoyen||25;
-  if(!n){delete S.fc[dk];}else S.fc[dk]={ca:n*tm,ticketMoyen:tm,source:'manuel'};
+  if(!n){delete S.fc[dk];}else S.fc[dk]={ca:n*tm,ticketMoyen:tm,source:'manuel',t:Date.now()};
   autoSave();renderAgent();
 }
 
@@ -1348,9 +1350,26 @@ function agRegles(){
     • Chacun garde son poste principal autant que possible, et les heures sont réparties selon les contrats<br>
     <b>Règles légales appliquées</b> (seuils dans Params)<br>${legalRulesHtml()}`;
 }
+// Origine des couverts d'un jour dans l'onglet agent (🔮 prévision / ✋ tapé / 🧪 simulation)
+function agSrcTag(dk){
+  const f=S.fc[dk]||{},p=PV.cache[dk];
+  if(f.source==='prevision')return`<div style="font-size:10px;color:var(--violet);font-weight:700">🔮 prévision</div>`;
+  const pv=p&&p.caMoy?Math.round(p.caMoy/(+p.pm||S.par.ticketMoyen||25)):0;
+  const lien=pv?`<a href="#" style="color:var(--violet);font-weight:700" onclick="pvUtiliser('${dk}');return false">🔮 ${pv} prévus</a>`:'';
+  if(f.ca&&f.source==='manuel')return`<div style="font-size:10px;color:var(--muted)">✋ tapé${lien?' · '+lien:''}</div>`;
+  if(f.ca&&f.source==='sim')return`<div style="font-size:10px;color:var(--orange)">🧪 simulation${lien?' · '+lien:''}</div>`;
+  return lien?`<div style="font-size:10px">${lien}</div>`:'';
+}
+function agPvBandeau(){
+  if(!PV.user)return`<div style="font-size:12px;color:var(--red);margin-bottom:6px;font-weight:700">🔴 Prévisions non reliées sur cet appareil : les couverts de l'appli Prévisions ne peuvent pas être lus. <a href="#" onclick="showTab('params');return false">⚙️ Params → Liaison avec l'appli Prévisions</a></div>`;
+  if(PV.statut==='err')return`<div style="font-size:12px;color:var(--red);margin-bottom:6px">🔮 ${PV.erreur} — <a href="#" onclick="PV.semaines={};pvChargerSemaine(true);return false">Réessayer</a></div>`;
+  const n=days().filter(d=>PV.cache[iso(d)]).length;
+  return`<div style="font-size:11px;color:var(--violet);margin-bottom:6px">🔮 ${PV.semaines[iso(MON)]==='en_cours'?'Lecture des prévisions…':n+' prévision(s) enregistrée(s) trouvée(s) cette semaine'} · <a href="#" onclick="PV.semaines={};pvChargerSemaine(true);return false">🔄 Relire</a></div>`;
+}
 function renderAgent(){
   const el=document.getElementById('tab-agent');if(!el)return;
   if(!METEO.charge)agMeteoCharger();
+  pvInit();if(PV.user&&!PV.semaines[iso(MON)])pvChargerSemaine();
   const a=AG(),dks=days().map(iso),J=dks.map(agJour);
   const test=typeof TEST_MODE!=='undefined'&&TEST_MODE;
   const sel=(v,opts,on)=>`<select class="tag-select" style="width:auto;padding:5px 6px;font-size:12px" onchange="${on}">${opts}</select>`;
@@ -1363,7 +1382,7 @@ function renderAgent(){
     const nivOpts=(serv,auto,cur)=>`<option value="">Auto : ${AG_NIV_L[auto]}</option>`+(j.NV||AG_NIV).map(k=>`<option value="${k}" ${((S.agNiv||{})[j.dk]||{})[serv]===k?'selected':''}>${AG_NIV_L[k]}</option>`).join('');
     return`<tr>
       ${jourTd}
-      <td><input class="fc-inp" id="ag-cov-${j.dk}" type="number" min="0" value="${j.cov||''}" placeholder="?" onchange="agSetCouverts('${j.dk}',this.value)"></td>
+      <td><input class="fc-inp" id="ag-cov-${j.dk}" type="number" min="0" value="${j.cov||''}" placeholder="?" onchange="agSetCouverts('${j.dk}',this.value)">${agSrcTag(j.dk)}</td>
       <td style="white-space:nowrap">${sel(j.met,metOpts,`agSetMeteo('${j.dk}',this.value)`)}<div style="font-size:10px;color:var(--muted)">${m?Math.round(m.tmax)+' °C · '+(+m.pluie||0).toFixed(1)+' mm':''}</div></td>
       <td style="white-space:nowrap"><b>${j.pct} %</b> / ${100-j.pct} %</td>
       <td><div style="display:flex;gap:6px;align-items:center;justify-content:center"><b style="min-width:28px">${j.sansCA?'—':j.midi}</b>${sel(j.nm,nivOpts('midi',j.nmAuto),`agSetNiv('${j.dk}','midi',this.value)`)}</div>${agProdTag(j,'midi')}</td>
@@ -1392,6 +1411,7 @@ function renderAgent(){
       ${moisPickerHtml()}
       <button class="btn-sec" onclick="agMeteoCharger(true)" style="font-size:12px">🔄 Météo</button>
     </div>
+    ${agPvBandeau()}
     <div style="font-size:11px;color:var(--muted);margin-bottom:6px">Météo : ${METEO.statut==='ok'?'prévisions '+a.lieu+' chargées':METEO.statut==='err'?'impossible de la charger (internet ?) : choisis-la à la main':'chargement…'} · Couverts : repris de l'onglet Planning et de l'appli Prévisions, modifiables ici.</div>
     <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px;text-align:center;min-width:640px" class="ag-tab">
       <thead><tr style="color:var(--text-2);font-size:11px"><th style="text-align:left">Jour</th><th>Couverts</th><th>Météo</th><th>Midi / soir</th><th>Midi</th><th>Soir</th><th>Productivité</th></tr></thead>
@@ -1705,7 +1725,7 @@ function allerAuMois(val){if(!val)return;const a=String(val).split('-'),y=+a[0],
 function moisPickerHtml(){return '<input type="month" value="'+iso(MON).slice(0,7)+'" onchange="allerAuMois(this.value)" title="Aller directement à un mois" style="font-size:11px;padding:5px 7px;border-radius:7px;border:1px solid var(--blue-bg);background:var(--surface);color:var(--text)">';}
 function selDay(dk){SEL=dk;renderPlanning();}
 function fcChange(k,v){
-  S.fc[SEL]=S.fc[SEL]||{};S.fc[SEL][k]=v;S.fc[SEL].source='manuel';autoSave();
+  S.fc[SEL]=S.fc[SEL]||{};S.fc[SEL][k]=v;S.fc[SEL].source='manuel';S.fc[SEL].t=Date.now();autoSave();
   const f=S.fc[SEL]||{},t=getTrans(f);
   const el=document.getElementById('fc-trans');if(el)el.textContent=t?'= 🧾 '+t+' transactions':'= transactions';
   const pb=document.getElementById('prod-badge-w');if(pb)pb.innerHTML=prodBadge(SEL);
@@ -3087,7 +3107,8 @@ function pvCarteParams(){
     <div style="font-size:11px;color:var(--text);line-height:1.6">
       <b>Règles :</b><br>
       • Lecture seule des prévisions enregistrées dans l'appli Prévisions (une par date). Mot de passe non enregistré, liaison à faire une fois par appareil.<br>
-      • <b>CA du jour</b> : rempli automatiquement avec le CA prévu, et mis à jour si la prévision change (🔮). Si tu tapes ton propre CA, il est gardé et un bouton permet de revenir au CA prévu.<br>
+      • <b>CA du jour</b> : rempli automatiquement avec le CA prévu, et mis à jour si la prévision change (🔮), dans l'onglet Planning comme dans l'onglet Agent (chaque semaine affichée est lue).<br>
+      • <b>CA ou couverts tapés à la main</b> (✋) : gardés tant que tu ne ré-enregistres pas la prévision de ce jour ; une prévision enregistrée APRÈS ta saisie la remplace. Les chiffres de simulation (🧪) sont toujours remplacés par la prévision. Un lien « 🔮 X prévus » permet de revenir au chiffre prévu.<br>
       • <b>Ticket</b> = panier moyen par couvert de la prévision, donc transactions = couverts prévus (utilisé par les ratios ci-dessous et par ⚡ Générer).<br>
       • <b>Besoin par créneau de 30 min</b> : personnel prévu par l'appli Prévisions, comparé aux personnes planifiées sur toute la demi-heure.<br>
       • Postes reliés par leur nom : Moule ↔ marmites, Frite ↔ friteuses, Remplissage, Salle, Bar. Un poste absent du planning est signalé (créer un poste « Remplissage » pour le suivre).<br>
